@@ -1,0 +1,33 @@
+{
+  "name": "eternal-code",
+  "version": "0.0.1",
+  "description": "Eternal Code: an open-source, everything-in-one coding harness",
+  "license": "Apache-2.0",
+  "author": "eternless",
+  "type": "module",
+  "bin": {
+    "eternal-code": "bin/eternal-code.js",
+    "ecode": "bin/eternal-code.js"
+  },
+  "files": [
+    "bin"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "ai",
+    "coding-agent",
+    "cli",
+    "llm",
+    "harness"
+  ],
+  "homepage": "https://github.com/UnendlessGit/eternal-code#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/UnendlessGit/eternal-code.git"
+  },
+  "bugs": {
+    "url": "https://github.com/UnendlessGit/eternal-code/issues"
+  }
+}
