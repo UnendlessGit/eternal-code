@@ -82,7 +82,8 @@ export interface Usage {
   cacheWriteTokens: number;
 }
 
-export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
+/** How hard the model thinks. "none" turns reasoning off where a model allows it. */
+export type Effort = "none" | "low" | "medium" | "high" | "xhigh" | "max";
 
 /** A tool as the model sees it. */
 export interface ToolSpec {

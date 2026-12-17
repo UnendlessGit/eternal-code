@@ -111,6 +111,8 @@ function runCli(args: string[], cwd: string, home: string): Promise<{ code: numb
         // A placeholder: the local test server accepts anything.
         ANTHROPIC_API_KEY: "test-placeholder",
         ETERNAL_HOME: home,
+        // Skills and agents in the real home folder would change the tool list.
+        HOME: home,
         NO_COLOR: "1",
       },
       stdio: ["ignore", "pipe", "pipe"],
@@ -154,12 +156,13 @@ describe("eternal-code --print against a local API", () => {
       const first = recorded[0]!;
       expect(first.body.model).toBe("claude-opus-5-5");
       expect(first.body.stream).toBe(true);
-      expect(first.body.thinking).toEqual({ type: "adaptive", display: "summarized" });
+      expect(first.body.thinking).toEqual({ type: "adaptive", display: "summarized", block_binding: { prefix_mismatch_behavior: "drop_block" } });
+      expect(String(first.headers["anthropic-beta"])).toContain("thinking-binding-controls-2026-08-01");
       expect(first.body.output_config).toEqual({ effort: "high" });
       expect(first.body.cache_control).toEqual({ type: "ephemeral" });
       expect(first.body.fallbacks).toBe("default");
       expect(first.body.system).toContain("You are Eternal Code");
-      expect(first.body.tools.map((t: { name: string }) => t.name)).toEqual(["read_file", "edit_file", "write_file", "glob", "grep", "bash"]);
+      expect(first.body.tools.map((t: { name: string }) => t.name)).toEqual(["read_file", "edit_file", "write_file", "glob", "grep", "bash", "todo_write", "ask_user", "exit_plan_mode", "goal", "task"]);
       expect(first.body.tools.every((t: { eager_input_streaming?: boolean }) => t.eager_input_streaming === true)).toBe(true);
       expect(String(first.headers["anthropic-beta"])).toContain("server-side-fallback-2026-07-01");
       expect(String(first.headers["anthropic-beta"])).toContain("compact-2026-01-12");

@@ -42,4 +42,9 @@ export interface ModelProvider {
   send(request: ModelRequest, onEvent: (event: ProviderEvent) => void): Promise<ModelResponse>;
   /** Estimated cost in US dollars, when the provider knows its prices. */
   estimateCost?(model: string, usage: Usage): number | undefined;
+  /**
+   * The context window this provider uses for a model, when the agent should keep the conversation
+   * inside it by summarizing (local models). Undefined when the provider manages context itself.
+   */
+  contextWindow?(model: string): number | undefined;
 }

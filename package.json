@@ -4,14 +4,17 @@
   "type": "module",
   "workspaces": [
     "packages/core",
-    "packages/cli"
+    "packages/cli",
+    "packages/desktop"
   ],
   "scripts": {
     "build": "npm run build -w eternal-code",
-    "typecheck": "tsc -p packages/core --noEmit && tsc -p packages/cli --noEmit",
+    "typecheck": "tsc -p packages/core --noEmit && tsc -p packages/cli --noEmit && tsc -p packages/desktop --noEmit",
     "test": "npm run build && vitest run",
     "check": "npm run typecheck && npm test",
-    "dev": "npm run build && node packages/cli/dist/cli.js"
+    "dev": "npm run build && node packages/cli/dist/cli.js",
+    "app": "npm run start -w @eternal-code/desktop",
+    "dist": "npm run dist -w @eternal-code/desktop"
   },
   "engines": {
     "node": ">=22"

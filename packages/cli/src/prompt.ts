@@ -1,4 +1,4 @@
-import type { PermissionDecision, PermissionRequest } from "@eternal-code/core";
+import type { PermissionDecision, PermissionRequest, Question } from "@eternal-code/core";
 import type { Interface } from "node:readline";
 import type { Renderer } from "./render";
 import type { Style } from "./terminal";
@@ -57,4 +57,23 @@ export function parseAnswer(answer: string): PermissionDecision {
   // Anything else is a refusal with directions for the agent.
   const message = text.replace(/^(n|no)[,:.\s]+/i, "");
   return { behavior: "deny", message };
+}
+
+/** Asks the model's question (ask_user, or a plan to approve) on the terminal. */
+export function createQuestionPrompt(rl: Interface, renderer: Renderer, style: Style) {
+  return async (question: Question, signal: AbortSignal): Promise<string> => {
+    const s = style;
+    if (question.kind === "plan") {
+      renderer.line(s.bold("Plan"));
+      renderer.line(stripControl(question.question));
+    } else {
+      renderer.line(`  ${s.yellow("?")} ${s.bold(stripControl(question.question))}`);
+    }
+    question.options.forEach((o, i) => renderer.line(`    ${s.cyan(String(i + 1))} ${stripControl(o.label)}${o.description ? s.dim(` · ${stripControl(o.description)}`) : ""}`));
+    renderer.line(s.dim("    Type a number, or your own answer"));
+    const answer = (await ask(rl, `  ${s.yellow("›")} `, signal))?.trim() ?? "";
+    const picked = Number(answer);
+    if (Number.isInteger(picked) && picked >= 1 && picked <= question.options.length) return question.options[picked - 1]!.label;
+    return answer || question.options[0]!.label;
+  };
 }

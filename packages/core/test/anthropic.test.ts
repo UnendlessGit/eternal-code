@@ -17,25 +17,26 @@ describe("buildParams", () => {
   it("uses adaptive thinking, effort, caching, fallbacks and compaction on current models", () => {
     const params = buildParams(baseRequest);
     expect(params.model).toBe("claude-opus-5-5");
-    expect(params.thinking).toEqual({ type: "adaptive", display: "summarized" });
+    expect(params.thinking).toEqual({ type: "adaptive", display: "summarized", block_binding: { prefix_mismatch_behavior: "drop_block" } });
     expect(params.output_config).toEqual({ effort: "high" });
     expect(params.cache_control).toEqual({ type: "ephemeral" });
     expect(params.fallbacks).toBe("default");
     expect(params.context_management).toEqual({ edits: [{ type: "compact_20260112" }] });
-    expect(params.betas).toEqual(["server-side-fallback-2026-07-01", "compact-2026-01-12"]);
+    expect(params.betas).toEqual(["thinking-binding-controls-2026-08-01", "server-side-fallback-2026-07-01", "compact-2026-01-12"]);
     expect(params.tools?.[0]).toMatchObject({ name: "read_file", eager_input_streaming: true });
     expect(params).not.toHaveProperty("temperature");
   });
 
   it("leaves features off when settings or the model say so", () => {
     const off = buildParams(baseRequest, { fallbacks: false, compaction: false, showThinking: false });
-    expect(off.betas).toBeUndefined();
+    // The thinking-binding beta stays: old reasoning that no longer matches must be dropped, not fail.
+    expect(off.betas).toEqual(["thinking-binding-controls-2026-08-01"]);
     expect(off.fallbacks).toBeUndefined();
-    expect(off.thinking).toEqual({ type: "adaptive", display: "omitted" });
+    expect(off.thinking).toEqual({ type: "adaptive", display: "omitted", block_binding: { prefix_mismatch_behavior: "drop_block" } });
 
     const haiku = buildParams({ ...baseRequest, model: "claude-haiku-5-5" });
     expect(haiku.fallbacks).toBeUndefined();
-    expect(haiku.betas).toEqual(["compact-2026-01-12"]);
+    expect(haiku.betas).toEqual(["thinking-binding-controls-2026-08-01", "compact-2026-01-12"]);
 
     const unknown = buildParams({ ...baseRequest, model: "some-future-model" });
     expect(unknown.thinking).toBeUndefined();

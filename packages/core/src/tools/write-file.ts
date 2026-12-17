@@ -21,6 +21,11 @@ export const writeFileTool = defineTool({
   title: (input, cwd) => `Write ${displayPath(cwd, resolvePath(cwd, input.path))}`,
   permissionKey: (input, cwd) => resolvePath(cwd, input.path),
   paths: (input, cwd) => [resolvePath(cwd, input.path)],
+  async preview(input, cwd) {
+    const filePath = resolvePath(cwd, input.path);
+    const before = await fs.readFile(filePath, "utf8").catch(() => "");
+    return diffDisplay(displayPath(cwd, filePath), before, input.content);
+  },
   async run(input, context) {
     const filePath = resolvePath(context.cwd, input.path);
     const shown = displayPath(context.cwd, filePath);
@@ -39,11 +44,13 @@ export const writeFileTool = defineTool({
       before = await fs.readFile(filePath, "utf8");
     }
 
+    await context.checkpoint?.(filePath);
     await writeFileAtomic(filePath, input.content);
     await context.files.record(filePath);
 
     const lines = countLines(input.content);
     const display = diffDisplay(shown, before, input.content);
+    if (!stat && display.type === "diff") display.created = true;
     if (!stat) {
       return { content: `Created ${shown} (${pluralize(lines, "line")}).`, summary: `Created, ${pluralize(lines, "line")}`, display };
     }

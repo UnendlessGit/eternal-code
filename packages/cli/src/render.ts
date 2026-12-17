@@ -177,6 +177,17 @@ export class Renderer {
       this.#statusLine(s.dim(indent(firstLines(stripControl(display.text), 10), 4)));
       return;
     }
+    if (display.type === "todo") {
+      for (const item of display.items) {
+        const mark = item.status === "completed" ? s.green("✓") : item.status === "in_progress" ? s.cyan("›") : s.dim("○");
+        this.#statusLine(`    ${mark} ${item.status === "completed" ? s.dim(stripControl(item.content)) : stripControl(item.content)}`);
+      }
+      return;
+    }
+    if (display.type === "answer") {
+      this.#statusLine(s.dim(`    → ${stripControl(display.answer)}`));
+      return;
+    }
     const max = this.#o.maxDiffLines ?? 40;
     const lines = display.patch.split("\n").filter((line) => !line.startsWith("\\ No newline"));
     for (const line of lines.slice(0, max)) {

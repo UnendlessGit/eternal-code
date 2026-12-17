@@ -6,7 +6,20 @@ The engine has no user interface of its own, so the same core can run a terminal
 
 > **Early days.** Version 0.1 works end to end with Claude models. Other providers, more tools and more interfaces are coming.
 
-## Install
+## The desktop app
+
+Eternal Code also comes as a Mac app: sessions per project, the agent's steps as tidy expandable lines, approvals as cards with a diff preview, and a side panel with your changes, a real terminal and session details. It's true black with one accent colour and dot-matrix type, and the look is yours to change in Settings → Appearance.
+
+Build it from this repository:
+
+```bash
+npm install
+npm run dist
+```
+
+The app appears in `packages/desktop/release/mac-arm64/Eternal Code.app`. Drag it to Applications. For development, `npm run app` builds and opens it directly.
+
+## Install the terminal version
 
 Needs [Node.js](https://nodejs.org) 22 or newer.
 
@@ -29,6 +42,21 @@ export ANTHROPIC_API_KEY=...
 ```
 
 API usage is billed to your Console account.
+
+## Local models
+
+Eternal Code also runs on models on your own computer, with no sign-in and no cost: [Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai) and [Splash](https://github.com/incoai/splash). Start one of them and its models appear in the model menu of the desktop app (under its name), or pass one to the terminal version:
+
+```bash
+eternal-code --model ollama/qwen3:0.6b
+eternal-code --model lmstudio/qwen/qwen3-0.6b --effort none
+eternal-code --model splash/unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M
+```
+
+- **Context:** each model gets 32K tokens of context by default, capped at what it supports (Settings → Models and sign-in → Models on this Mac). More context remembers more and needs more memory. Long chats are summarized at 70% of the context, so they never overflow. Splash's context is set when its server starts.
+- **Reasoning:** the effort menu shows each model's own choices: Off and On for models that can only switch thinking, or levels like Low, High and Extra. `--effort none` turns thinking off.
+- **Small models:** local models get a leaner setup (no subagent tool, skills listed by name only) so more of their context is left for your work. Tool calls that a small model writes out as text are still understood.
+- **Addresses:** Ollama on port 11434, LM Studio on 1234 (or wherever it's running), Splash on 8000. Change them in settings if yours differ.
 
 ## Use
 
@@ -125,6 +153,7 @@ packages/
     session/       saving and resuming conversations
     config/        settings files
   cli/    the terminal app, built on the engine
+  desktop/ the Mac app (Electron and React), built on the engine
 ```
 
 Some of what the engine does:
@@ -155,6 +184,8 @@ for await (const event of agent.run("add a test for the parser")) {
 npm install
 npm run check      # type-check, build and run all tests
 npm run dev        # build and start the CLI
+npm run app        # build and open the desktop app
+npm run dist       # package the desktop app as Eternal Code.app
 ```
 
 The tests include an end-to-end run of the built CLI against a local stand-in for the Anthropic API, so they need no account and cost nothing.

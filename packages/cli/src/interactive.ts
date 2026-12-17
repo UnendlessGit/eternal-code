@@ -13,12 +13,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
-import { ask, createPermissionPrompt } from "./prompt";
+import { ask, createPermissionPrompt, createQuestionPrompt } from "./prompt";
 import { Renderer } from "./render";
 import { colorEnabled, createStyle, formatCost, formatTokens, type Style } from "./terminal";
 import { VERSION } from "./version";
 
-const EFFORTS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
+const EFFORTS: Effort[] = ["none", "low", "medium", "high", "xhigh", "max"];
 const HISTORY_LINES = 500;
 
 export async function runInteractive(created: CreatedAgent, initialPrompt: string | undefined): Promise<number> {
@@ -37,6 +37,7 @@ export async function runInteractive(created: CreatedAgent, initialPrompt: strin
   });
   const renderer = new Renderer({ out: process.stdout, status: process.stdout, style, showThinking: created.settings.showThinking !== false });
   agent.permissions.setHandler(createPermissionPrompt(rl, renderer, style));
+  agent.questionHandler = createQuestionPrompt(rl, renderer, style);
 
   printBanner(created, style);
 

@@ -31,6 +31,12 @@ export const editFileTool = defineTool({
   title: (input, cwd) => `Edit ${displayPath(cwd, resolvePath(cwd, input.path))}`,
   permissionKey: (input, cwd) => resolvePath(cwd, input.path),
   paths: (input, cwd) => [resolvePath(cwd, input.path)],
+  async preview(input, cwd) {
+    const filePath = resolvePath(cwd, input.path);
+    const shown = displayPath(cwd, filePath);
+    const before = await fs.readFile(filePath, "utf8");
+    return diffDisplay(shown, before, applyEdit(before, input, shown).after);
+  },
   async run(input, context) {
     const filePath = resolvePath(context.cwd, input.path);
     const shown = displayPath(context.cwd, filePath);
@@ -47,37 +53,9 @@ export const editFileTool = defineTool({
     }
 
     const before = await fs.readFile(filePath, "utf8");
-    let oldText = input.old_string;
-    let newText = input.new_string;
-    let count = countOccurrences(before, oldText);
-    // Files with Windows line endings: the model usually writes plain \n.
-    if (count === 0 && before.includes("\r\n") && !oldText.includes("\r\n")) {
-      const crlfOld = oldText.replace(/\n/g, "\r\n");
-      const crlfCount = countOccurrences(before, crlfOld);
-      if (crlfCount > 0) {
-        oldText = crlfOld;
-        newText = newText.replace(/\r?\n/g, "\r\n");
-        count = crlfCount;
-      }
-    }
+    const { after, count } = applyEdit(before, input, shown);
 
-    if (count === 0) {
-      throw new ToolError(
-        `old_string was not found in ${shown}. It must match exactly, including whitespace and indentation. ` +
-          "Read the file again and copy the text precisely.",
-      );
-    }
-    if (count > 1 && !input.replace_all) {
-      throw new ToolError(
-        `old_string appears ${count} times in ${shown}. Include more surrounding lines so it matches only once, ` +
-          "or set replace_all to change every occurrence.",
-      );
-    }
-
-    const after = input.replace_all
-      ? before.split(oldText).join(newText)
-      : before.slice(0, before.indexOf(oldText)) + newText + before.slice(before.indexOf(oldText) + oldText.length);
-
+    await context.checkpoint?.(filePath);
     await writeFileAtomic(filePath, after);
     await context.files.record(filePath);
 
@@ -90,6 +68,44 @@ export const editFileTool = defineTool({
     };
   },
 });
+
+/** Works out the edited text, or throws a ToolError the model can act on. */
+function applyEdit(
+  before: string,
+  input: { old_string: string; new_string: string; replace_all: boolean },
+  shown: string,
+): { after: string; count: number } {
+  let oldText = input.old_string;
+  let newText = input.new_string;
+  let count = countOccurrences(before, oldText);
+  // Files with Windows line endings: the model usually writes plain \n.
+  if (count === 0 && before.includes("\r\n") && !oldText.includes("\r\n")) {
+    const crlfOld = oldText.replace(/\n/g, "\r\n");
+    const crlfCount = countOccurrences(before, crlfOld);
+    if (crlfCount > 0) {
+      oldText = crlfOld;
+      newText = newText.replace(/\r?\n/g, "\r\n");
+      count = crlfCount;
+    }
+  }
+  if (count === 0) {
+    throw new ToolError(
+      `old_string was not found in ${shown}. It must match exactly, including whitespace and indentation. ` +
+        "Read the file again and copy the text precisely.",
+    );
+  }
+  if (count > 1 && !input.replace_all) {
+    throw new ToolError(
+      `old_string appears ${count} times in ${shown}. Include more surrounding lines so it matches only once, ` +
+        "or set replace_all to change every occurrence.",
+    );
+  }
+  const index = before.indexOf(oldText);
+  const after = input.replace_all
+    ? before.split(oldText).join(newText)
+    : before.slice(0, index) + newText + before.slice(index + oldText.length);
+  return { after, count };
+}
 
 function countOccurrences(text: string, search: string): number {
   let count = 0;

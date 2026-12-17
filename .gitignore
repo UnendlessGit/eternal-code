@@ -5,3 +5,7 @@ node_modules/
 dist/
 coverage/
 .eternal/settings.local.json
+
+# Logo working files (large arrays)
+design/**/*.npy
+packages/desktop/release/

@@ -1,5 +1,5 @@
 import picomatch from "picomatch";
-import type { PermissionKind, Tool } from "../tools/tool";
+import type { PermissionKind, Tool, ToolDisplay } from "../tools/tool";
 import { isInside, toPosix } from "../util/paths";
 import path from "node:path";
 
@@ -8,12 +8,15 @@ import path from "node:path";
  * - `auto-edit`: edits inside the project are free too; commands still ask.
  * - `full-auto`: everything is allowed without asking.
  * - `read-only`: nothing may be changed or run.
+ * - `plan`: like read-only while the agent explores and writes a plan for approval.
  */
-export type PermissionMode = "ask" | "auto-edit" | "full-auto" | "read-only";
+export type PermissionMode = "ask" | "auto-edit" | "full-auto" | "read-only" | "plan";
 
-export const PERMISSION_MODES: readonly PermissionMode[] = ["ask", "auto-edit", "full-auto", "read-only"];
+export const PERMISSION_MODES: readonly PermissionMode[] = ["ask", "auto-edit", "full-auto", "read-only", "plan"];
 
 export interface PermissionRequest {
+  /** The tool call this request is for, when the agent made it. */
+  toolCallId?: string;
   toolName: string;
   kind: PermissionKind;
   /** A short description of the action, such as "Edit src/app.ts" or "npm test". */
@@ -25,6 +28,8 @@ export interface PermissionRequest {
   outsideWorkspace: boolean;
   /** The rule to save if the user chooses to always allow this kind of action. */
   suggestedRule: string;
+  /** What the action would change, such as a diff, when the tool can tell in advance. */
+  preview?: ToolDisplay;
 }
 
 export type PermissionDecision =
@@ -97,7 +102,7 @@ export class PermissionManager {
     if (!this.#sessionAllow.includes(rule)) this.#sessionAllow.push(rule);
   }
 
-  async check(tool: Tool<any>, input: unknown, cwd: string, signal: AbortSignal): Promise<PermissionResult> {
+  async check(tool: Tool<any>, input: unknown, cwd: string, signal: AbortSignal, toolCallId?: string): Promise<PermissionResult> {
     const key = tool.permissionKey?.(input, cwd) ?? "";
     const paths = tool.paths?.(input, cwd) ?? [];
     const outsideWorkspace = paths.some((p) => !isInside(cwd, p));
@@ -108,6 +113,12 @@ export class PermissionManager {
     }
     if (tool.kind !== "read" && this.mode === "read-only") {
       return { allowed: false, reason: "The session is in read-only mode, so nothing can be changed or run." };
+    }
+    if (tool.kind !== "read" && this.mode === "plan" && !isReadOnlyCommand(key)) {
+      return {
+        allowed: false,
+        reason: "Plan mode is on, so nothing can be changed or run yet. Finish exploring, then present your plan with exit_plan_mode for approval.",
+      };
     }
     if ([...this.#allow, ...this.#sessionAllow].some((rule) => ruleMatches(rule, subject))) return { allowed: true };
     if (this.mode === "full-auto") return { allowed: true };
@@ -124,7 +135,15 @@ export class PermissionManager {
       };
     }
 
+    let preview: ToolDisplay | undefined;
+    try {
+      preview = await tool.preview?.(input, cwd);
+    } catch {
+      // No preview: the tool will report the problem when it runs.
+    }
     const request: PermissionRequest = {
+      ...(toolCallId ? { toolCallId } : {}),
+      ...(preview ? { preview } : {}),
       toolName: tool.name,
       kind: tool.kind,
       title: tool.title(input, cwd),

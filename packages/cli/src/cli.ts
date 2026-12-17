@@ -5,7 +5,7 @@ import { runPrint } from "./print";
 import { colorEnabled, createStyle } from "./terminal";
 import { VERSION } from "./version";
 
-const EFFORTS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
+const EFFORTS: Effort[] = ["none", "low", "medium", "high", "xhigh", "max"];
 
 const HELP = `Eternal Code ${VERSION}
 An open-source coding agent for your terminal.
@@ -20,15 +20,17 @@ Options:
       --json              With --print: output the result as JSON
   -c, --continue          Continue the most recent session in this project
   -r, --resume <id>       Continue a specific session
-  -m, --model <name>      Model: opus, sonnet, haiku, fable, or a full model id
-  -e, --effort <level>    How hard the model thinks: low, medium, high, xhigh, max
+  -m, --model <name>      Model: opus, sonnet, haiku, fable, a full model id, or a local
+                          one: ollama/<name>, lmstudio/<name>, splash/<name>
+  -e, --effort <level>    How hard the model thinks: none (off), low, medium, high, xhigh, max
       --mode <mode>       Permissions: ask (default), auto-edit, full-auto, read-only
       --cwd <dir>         Work in this directory instead of the current one
       --no-save           Don't save this session
   -v, --version           Print the version
   -h, --help              Show this help
 
-Sign in with \`ant auth login\`, or set ANTHROPIC_API_KEY.
+Sign in with \`ant auth login\`, or set ANTHROPIC_API_KEY. Local models need no sign-in:
+start Ollama, LM Studio or Splash and pass --model ollama/qwen3:0.6b (for example).
 Settings: ~/.eternal/settings.json and .eternal/settings.json in the project.
 Project instructions: ETERNAL.md, AGENTS.md or CLAUDE.md.`;
 

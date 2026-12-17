@@ -5,6 +5,21 @@ import type { FileTracker } from "./file-tracker";
 /** What a tool call needs permission for. */
 export type PermissionKind = "read" | "edit" | "execute";
 
+/** What the model reports about the session's goal. */
+export interface GoalUpdate {
+  status: "complete" | "blocked";
+  summary: string;
+}
+
+export interface Question {
+  /** "plan" shows the question as a plan to approve. */
+  kind?: "question" | "plan";
+  question: string;
+  options: Array<{ label: string; description?: string }>;
+  multiSelect: boolean;
+  toolCallId?: string;
+}
+
 export interface ToolContext {
   /** The workspace root. Relative paths resolve against it. */
   cwd: string;
@@ -12,12 +27,28 @@ export interface ToolContext {
   files: FileTracker;
   /** Streams partial output (for example from a running command) to the user interface. */
   progress(text: string): void;
+  /** Saves a file's current contents before it changes, so the run can be undone. */
+  checkpoint?(absolutePath: string): Promise<void>;
+  /** Asks the user a question and waits for the answer. Absent when no one can be asked. */
+  ask?(question: Question): Promise<string>;
+  /** Runs a sub-agent on a task and returns its final report. */
+  spawn?(task: { prompt: string; agent?: string; description: string }): Promise<string>;
+  /** The id of the tool call being run. */
+  toolCallId?: string;
+  /** Reports on the session's goal. Absent when no goal can be set. */
+  goal?(update: GoalUpdate): string;
+  /** Changes the session's permission mode (used when a plan is approved). */
+  setMode?(mode: "ask" | "auto-edit" | "full-auto" | "read-only" | "plan"): void;
 }
 
 /** Extra information for user interfaces; the model never sees it. */
+export type TodoStatus = "pending" | "in_progress" | "completed";
+
 export type ToolDisplay =
-  | { type: "diff"; path: string; patch: string; added: number; removed: number }
-  | { type: "text"; text: string };
+  | { type: "diff"; path: string; patch: string; added: number; removed: number; created?: boolean }
+  | { type: "text"; text: string }
+  | { type: "todo"; items: Array<{ content: string; status: TodoStatus }> }
+  | { type: "answer"; question: string; answer: string };
 
 export interface ToolOutput {
   /** What the model sees. */
@@ -39,6 +70,8 @@ export interface Tool<Input = unknown> {
   permissionKey?(input: Input, cwd: string): string;
   /** Absolute paths this call touches, used to spot work outside the workspace. */
   paths?(input: Input, cwd: string): string[];
+  /** What the call would change, shown when asking for approval (for example a diff). */
+  preview?(input: Input, cwd: string): Promise<ToolDisplay | undefined>;
   run(input: Input, context: ToolContext): Promise<ToolOutput>;
 }
 
@@ -50,6 +83,7 @@ export interface ToolDefinition<S extends z.ZodType> {
   title(input: z.output<S>, cwd: string): string;
   permissionKey?(input: z.output<S>, cwd: string): string;
   paths?(input: z.output<S>, cwd: string): string[];
+  preview?(input: z.output<S>, cwd: string): Promise<ToolDisplay | undefined>;
   run(input: z.output<S>, context: ToolContext): Promise<ToolOutput>;
 }
 

@@ -87,6 +87,22 @@ export class Session {
     return this.#writes;
   }
 
+  /** Replaces the saved conversation (after a rewind, fork or compaction). */
+  rewrite(messages: Message[]): Promise<void> {
+    const work = async () => {
+      await fs.mkdir(path.dirname(this.file), { recursive: true });
+      const meta: MetaLine = { type: "meta", version: 1, id: this.id, cwd: this.cwd, createdAt: new Date().toISOString() };
+      const at = new Date().toISOString();
+      const text = [JSON.stringify(meta), ...messages.map((message) => JSON.stringify({ type: "message", at, message } satisfies MessageLine))].join("\n") + "\n";
+      const temp = `${this.file}.${process.pid}.tmp`;
+      await fs.writeFile(temp, text, { mode: 0o600 });
+      await fs.rename(temp, this.file);
+      this.#created = true;
+    };
+    this.#writes = this.#writes.then(work, work);
+    return this.#writes;
+  }
+
   /** Waits for pending writes. */
   flush(): Promise<void> {
     return this.#writes;
@@ -169,7 +185,7 @@ export async function listSessions(cwd: string): Promise<SessionInfo[]> {
           if (parsed.type === "meta") meta = parsed;
           else {
             count++;
-            if (!title && parsed.message.role === "user") title = messageText(parsed.message).trim().split("\n")[0] ?? "";
+            if (!title && parsed.message.role === "user") title = messageText(parsed.message).trim().replace(/^(\/[\w-]+\s+)+/, "").split("\n")[0] ?? "";
           }
         } catch {
           // Skip damaged lines.

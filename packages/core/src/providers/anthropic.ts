@@ -34,6 +34,8 @@ export interface AnthropicProviderOptions {
   compaction?: boolean;
   /** Stream a readable summary of the model's reasoning. Default true. */
   showThinking?: boolean;
+  /** Input tokens at which the server summarizes old context. The API's default is 150K. */
+  compactAt?: number;
 }
 
 /** Claude through the Anthropic Messages API, streaming. */
@@ -114,8 +116,17 @@ export function buildParams(request: ModelRequest, options: AnthropicProviderOpt
   };
   if (request.tools.length > 0) params.tools = request.tools.map(toAnthropicTool);
   if (info?.adaptiveThinking) {
-    params.thinking = { type: "adaptive", display: options.showThinking === false ? "omitted" : "summarized" };
-    if (request.effort) params.output_config = { effort: request.effort };
+    params.thinking = {
+      type: "adaptive",
+      display: options.showThinking === false ? "omitted" : "summarized",
+      // Reasoning from earlier turns is tied to the exact system prompt, tools and history it was written
+      // with. Those change between versions of the app (and when a conversation is summarized or rewound),
+      // so drop reasoning that no longer matches instead of failing the whole request.
+      block_binding: { prefix_mismatch_behavior: "drop_block" },
+    } as StreamParams["thinking"];
+    betas.push("thinking-binding-controls-2026-08-01" as Anthropic.Beta.AnthropicBeta);
+    // Claude can't turn reasoning off entirely; "none" means as little as possible.
+    if (request.effort) params.output_config = { effort: request.effort === "none" ? "low" : request.effort };
   }
   if (info?.fallbacks && options.fallbacks !== false) {
     betas.push("server-side-fallback-2026-07-01");
@@ -123,7 +134,9 @@ export function buildParams(request: ModelRequest, options: AnthropicProviderOpt
   }
   if (info?.compaction && options.compaction !== false) {
     betas.push("compact-2026-01-12");
-    params.context_management = { edits: [{ type: "compact_20260112" }] };
+    params.context_management = {
+      edits: [{ type: "compact_20260112", ...(options.compactAt ? { trigger: { type: "input_tokens", value: options.compactAt } } : {}) }],
+    };
   }
   if (betas.length > 0) params.betas = betas;
   return params;

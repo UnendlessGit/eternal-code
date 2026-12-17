@@ -1,10 +1,13 @@
+import fs from "node:fs/promises";
 import { performance } from "node:perf_hooks";
+import type { AgentDefinition } from "../context/extensions";
 import { EngineError, ToolError, errorMessage } from "../errors";
 import { PermissionManager } from "../permissions/permissions";
 import type { ModelProvider, ModelResponse, ProviderEvent } from "../providers/provider";
 import type { Session } from "../session/session-store";
 import { FileTracker } from "../tools/file-tracker";
-import { describeInvalidInput, toolSpec, type Tool, type ToolContext, type ToolOutput } from "../tools/tool";
+import { writeFileAtomic } from "../tools/fs-utils";
+import { describeInvalidInput, toolSpec, type GoalUpdate, type Question, type Tool, type ToolContext, type ToolOutput } from "../tools/tool";
 import {
   addUsage,
   emptyUsage,
@@ -44,7 +47,18 @@ export interface AgentOptions {
   messages?: Message[];
   /** Saves every message as it's added. */
   session?: Session;
+  /** Answers the model's questions (the ask_user tool). Without one, the model is told to use its judgment. */
+  questionHandler?: (question: Question, signal: AbortSignal) => Promise<string>;
+  /** Hears the model report on the session's goal (the goal tool). */
+  goalHandler?: (update: GoalUpdate) => string;
+  /** Custom agents the task tool can run. */
+  agents?: AgentDefinition[];
+  /** Summarize the conversation before a run once the last request used this many input tokens. */
+  autoCompactAt?: number;
 }
+
+/** A file as it was before a run changed it: its text, or null if the run created it. */
+export type Checkpoint = Map<string, string | null>;
 
 export interface RunOptions {
   signal?: AbortSignal;
@@ -68,8 +82,16 @@ export class Agent {
   maxOutputTokens: number;
   maxTurns: number;
   session: Session | undefined;
+  questionHandler: ((question: Question, signal: AbortSignal) => Promise<string>) | undefined;
+  goalHandler: ((update: GoalUpdate) => string) | undefined;
+  agents: AgentDefinition[];
+  autoCompactAt: number | undefined;
 
   #messages: Message[];
+  /** Files each run changed, keyed by the index of the run's first message. */
+  #checkpoints = new Map<number, Checkpoint>();
+  #runStart = 0;
+  #lastInputTokens = 0;
   #tools = new Map<string, Tool<any>>();
   #specs: ToolSpec[] = [];
   #running = false;
@@ -87,8 +109,101 @@ export class Agent {
     this.maxOutputTokens = options.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
     this.maxTurns = options.maxTurns ?? DEFAULT_MAX_TURNS;
     this.session = options.session;
+    this.questionHandler = options.questionHandler;
+    this.goalHandler = options.goalHandler;
+    this.agents = options.agents ?? [];
+    this.autoCompactAt = options.autoCompactAt;
     this.#messages = [...(options.messages ?? [])];
     this.setTools(options.tools);
+  }
+
+  /** Input tokens of the latest model request: how full the context window is. */
+  get contextTokens(): number {
+    return this.#lastInputTokens;
+  }
+
+  /** The files a run changed (by the index of its first message), with their contents before the run. */
+  checkpoint(runIndex: number): Checkpoint | undefined {
+    return this.#checkpoints.get(runIndex);
+  }
+
+  /** Puts back every file a run changed. Files the run created are removed. Returns the paths restored. */
+  async undoRun(runIndex: number): Promise<string[]> {
+    if (this.#running) throw new Error("Wait for the agent to finish before undoing.");
+    const saved = this.#checkpoints.get(runIndex);
+    if (!saved) return [];
+    const restored: string[] = [];
+    for (const [file, original] of saved) {
+      if (original === null) await fs.rm(file, { force: true });
+      else await writeFileAtomic(file, original);
+      await this.files.record(file);
+      restored.push(file);
+    }
+    this.#checkpoints.delete(runIndex);
+    return restored;
+  }
+
+  /**
+   * Drops the conversation from message `index` on, for editing or retrying a
+   * message. Files aren't changed; undo runs for that.
+   */
+  async rewind(index: number): Promise<void> {
+    if (this.#running) throw new Error("Can't rewind while the agent is running.");
+    this.#messages = this.#messages.slice(0, Math.max(0, index));
+    for (const key of [...this.#checkpoints.keys()]) if (key >= index) this.#checkpoints.delete(key);
+    await this.session?.rewrite(this.#messages);
+  }
+
+  /**
+   * Replaces the conversation with a summary written by the model, to free up
+   * context. Works with any provider.
+   */
+  async compact(signal?: AbortSignal): Promise<{ before: number; summary: string }> {
+    if (this.#running) throw new Error("Can't compact while the agent is running.");
+    if (this.#messages.length === 0) return { before: 0, summary: "" };
+    const before = this.#lastInputTokens;
+    const response = await this.provider.send(
+      {
+        model: this.model,
+        system:
+          "You write handover summaries of coding sessions. Another instance of you will continue the work from your summary alone.",
+        messages: [
+          ...this.#messages,
+          {
+            role: "user",
+            content: [
+              {
+                type: "text",
+                text:
+                  "Summarize this session so far so the work can continue without the full history. Include: the user's goals and " +
+                  "instructions (quote any exact requirements), decisions made, files changed and why, commands and results that matter, " +
+                  "anything unfinished, and the next step. Be complete but concise. Don't call any tools.",
+              },
+            ],
+          },
+        ],
+        tools: this.#specs,
+        maxOutputTokens: 16_000,
+        effort: "low",
+        ...(signal ? { signal } : {}),
+      },
+      () => {},
+    );
+    const summary = messageText(response.message).trim();
+    this.#usage = addUsage(this.#usage, response.usage);
+    const cost = this.provider.estimateCost?.(response.model, response.usage);
+    if (cost !== undefined) this.#costUsd = (this.#costUsd ?? 0) + cost;
+    this.#messages = [
+      {
+        role: "user",
+        content: [{ type: "text", text: `This session continues from earlier work, summarized here to save space:\n\n<summary>\n${summary}\n</summary>` }],
+      },
+      { role: "assistant", content: [{ type: "text", text: "Understood. I'll continue from the summary." }] },
+    ];
+    this.#lastInputTokens = 0;
+    this.#checkpoints.clear();
+    await this.session?.rewrite(this.#messages);
+    return { before, summary };
   }
 
   /** The conversation so far. */
@@ -186,7 +301,17 @@ export class Agent {
     });
 
     try {
+      const threshold = this.#compactThreshold();
+      if (threshold && this.#lastInputTokens >= threshold && this.#messages.length > 2) {
+        emit({ type: "notice", message: "Summarizing earlier conversation to free up context…" });
+        try {
+          await this.compactInRun(signal);
+        } catch (error) {
+          emit({ type: "notice", message: `Couldn't summarize the conversation: ${errorMessage(error)}` });
+        }
+      }
       const content: UserContent[] = typeof input === "string" ? [{ type: "text", text: input }] : input;
+      this.#runStart = this.#messages.length;
       await this.#append({ role: "user", content }, emit);
 
       let invalidRetries = 0;
@@ -196,6 +321,24 @@ export class Agent {
         if (turns >= this.maxTurns) {
           emit({ type: "notice", message: `Stopped after ${this.maxTurns} model requests in one run.` });
           return finish("max_turns");
+        }
+        // Local models have small context windows: summarize mid-run before the conversation outgrows it.
+        const limit = this.#compactThreshold();
+        if (turns > 0 && limit && this.#lastInputTokens >= limit && this.#messages.length > 4) {
+          emit({ type: "notice", message: "Summarizing earlier conversation to free up context…" });
+          try {
+            await this.compactInRun(signal);
+            await this.#append(
+              {
+                role: "user",
+                content: [{ type: "text", text: '<eternal-note kind="continue">\nThe conversation was summarized to save space. Carry on with the task from where the summary leaves off.\n</eternal-note>' }],
+              },
+              emit,
+            );
+          } catch (error) {
+            if (signal.aborted) return finish("aborted");
+            emit({ type: "notice", message: `Couldn't summarize the conversation: ${errorMessage(error)}` });
+          }
         }
         turns++;
         emit({ type: "turn_start", turn: turns });
@@ -229,6 +372,7 @@ export class Agent {
         invalidRetries = 0;
 
         runUsage.value = addUsage(runUsage.value, response.usage);
+        this.#lastInputTokens = response.usage.inputTokens + response.usage.cacheReadTokens + response.usage.cacheWriteTokens;
         this.#usage = addUsage(this.#usage, response.usage);
         const cost = this.provider.estimateCost?.(response.model, response.usage);
         if (cost !== undefined) {
@@ -331,7 +475,7 @@ export class Agent {
       await nextTick();
       let permission;
       try {
-        permission = await this.permissions.check(tool, input, this.cwd, signal);
+        permission = await this.permissions.check(tool, input, this.cwd, signal, call.id);
       } catch (error) {
         permission = { allowed: false as const, reason: `Couldn't get permission: ${errorMessage(error)}` };
       }
@@ -365,11 +509,25 @@ export class Agent {
     emit: (event: AgentEvent) => void,
   ): Promise<ToolResultPart> {
     const started = performance.now();
+    const runIndex = this.#runStart;
     const context: ToolContext = {
       cwd: this.cwd,
       signal,
       files: this.files,
+      toolCallId: call.id,
       progress: (text) => emit({ type: "tool_progress", id: call.id, text }),
+      checkpoint: async (file) => {
+        let saved = this.#checkpoints.get(runIndex);
+        if (!saved) this.#checkpoints.set(runIndex, (saved = new Map()));
+        if (saved.has(file)) return;
+        saved.set(file, await fs.readFile(file, "utf8").catch(() => null));
+      },
+      ...(this.questionHandler ? { ask: (question: Question) => this.questionHandler!(question, signal) } : {}),
+      ...(this.goalHandler ? { goal: (update: GoalUpdate) => this.goalHandler!(update) } : {}),
+      spawn: (task) => this.#spawn(task, signal, (text) => emit({ type: "tool_progress", id: call.id, text })),
+      setMode: (mode) => {
+        this.permissions.mode = mode;
+      },
     };
     let output: ToolOutput;
     try {
@@ -391,6 +549,60 @@ export class Agent {
       durationMs: Math.round(performance.now() - started),
     });
     return { type: "tool_result", toolCallId: call.id, content: output.content, ...(output.isError ? { isError: true } : {}) };
+  }
+
+  /** Runs a sub-agent with a fresh conversation and returns its final answer. */
+  async #spawn(task: { prompt: string; agent?: string; description: string }, signal: AbortSignal, progress: (text: string) => void): Promise<string> {
+    const definition = task.agent ? this.agents.find((a) => a.name === task.agent) : undefined;
+    const excluded = new Set(["task", "ask_user", "todo_write", "exit_plan_mode", "goal"]);
+    const tools = this.tools.filter((t) => !excluded.has(t.name) && (!definition?.tools || definition.tools.includes(t.name)));
+    const child = new Agent({
+      provider: this.provider,
+      model: definition?.model ?? this.model,
+      cwd: this.cwd,
+      systemPrompt:
+        this.systemPrompt +
+        "\n\n# You are a sub-agent\nAnother agent gave you the task below. Do it, then reply with a complete, self-contained report: " +
+        "what you found or did, with file paths and line numbers. You can't ask the user questions." +
+        (definition ? `\n\n# Your role: ${definition.name}\n${definition.instructions}` : ""),
+      tools,
+      permissions: this.permissions,
+      ...(this.effort ? { effort: this.effort } : {}),
+      maxTurns: 150,
+    });
+    let report = "";
+    for await (const event of child.run(task.prompt, { signal })) {
+      if (event.type === "tool_call") progress(`• ${event.title}\n`);
+      if (event.type === "done") {
+        report = event.result.text;
+        this.#usage = addUsage(this.#usage, event.result.usage);
+        if (event.result.costUsd !== undefined) this.#costUsd = (this.#costUsd ?? 0) + event.result.costUsd;
+        if (event.result.status !== "completed") report = `${report}\n\n(The sub-agent stopped: ${event.result.status}.)`.trim();
+      }
+    }
+    return report;
+  }
+
+  /** When to summarize: the set threshold, or 70% of the context window of a model whose provider asks for it. */
+  #compactThreshold(): number | undefined {
+    if (this.autoCompactAt) return this.autoCompactAt;
+    const window = this.provider.contextWindow?.(this.model);
+    return window ? Math.floor(window * 0.7) : undefined;
+  }
+
+  /** How big the context window is for the current model, when the provider says. */
+  get contextWindow(): number | undefined {
+    return this.provider.contextWindow?.(this.model);
+  }
+
+  /** Compaction during a run (the running flag is already set). */
+  private async compactInRun(signal: AbortSignal): Promise<void> {
+    this.#running = false;
+    try {
+      await this.compact(signal);
+    } finally {
+      this.#running = true;
+    }
   }
 
   #reject(call: ToolCallPart, title: string, message: string, emit: (event: AgentEvent) => void): ToolResultPart {

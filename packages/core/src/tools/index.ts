@@ -8,7 +8,9 @@ import { writeFileTool } from "./write-file";
 
 export { bashTool, runCommand, type CommandResult, type RunCommandOptions } from "./bash";
 export { editFileTool } from "./edit-file";
+export { askUserTool, createSkillTool, createTaskTool, exitPlanTool, goalTool, PLAN_OPTIONS, todoTool } from "./extras";
 export { FileTracker, type FreshState } from "./file-tracker";
+export { diffDisplay, writeFileAtomic } from "./fs-utils";
 export { globTool } from "./glob";
 export { grepTool } from "./grep";
 export { readFileTool } from "./read-file";
