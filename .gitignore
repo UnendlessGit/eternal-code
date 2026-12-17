@@ -2,3 +2,6 @@ node_modules/
 *.tgz
 .DS_Store
 .env
+dist/
+coverage/
+.eternal/settings.local.json

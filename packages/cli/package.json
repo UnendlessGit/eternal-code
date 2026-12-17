@@ -1,0 +1,49 @@
+{
+  "name": "eternal-code",
+  "version": "0.1.0",
+  "description": "Eternal Code: an open-source, everything-in-one coding harness",
+  "license": "Apache-2.0",
+  "author": "eternless",
+  "type": "module",
+  "bin": {
+    "eternal-code": "dist/cli.js",
+    "ecode": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "prepublishOnly": "npm run build"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.22.0",
+    "diff": "^9.0.0",
+    "ignore": "^7.0.18",
+    "picomatch": "^4.0.7",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eternal-code/core": "0.1.0"
+  },
+  "keywords": [
+    "ai",
+    "coding-agent",
+    "cli",
+    "llm",
+    "harness",
+    "claude"
+  ],
+  "homepage": "https://github.com/UnendlessGit/eternal-code#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/UnendlessGit/eternal-code.git",
+    "directory": "packages/cli"
+  },
+  "bugs": {
+    "url": "https://github.com/UnendlessGit/eternal-code/issues"
+  }
+}
