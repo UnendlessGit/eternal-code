@@ -42,6 +42,29 @@ export async function loadInstructions(cwd: string, projectRoot?: string): Promi
   return files;
 }
 
+/**
+ * Instructions in folders below the working directory, on the way to `target` (a file the agent is
+ * working on), that haven't been loaded yet. Claude Code loads these on demand; so do we, once each.
+ */
+export async function nestedInstructions(cwd: string, target: string, loaded: Set<string>): Promise<InstructionFile[]> {
+  const root = path.resolve(cwd);
+  const dir = path.dirname(path.resolve(target));
+  if (dir === root || !isInside(root, dir)) return [];
+  const found: InstructionFile[] = [];
+  const parts = path.relative(root, dir).split(path.sep);
+  for (let i = 1; i <= parts.length; i++) {
+    const folder = path.join(root, ...parts.slice(0, i));
+    for (const name of INSTRUCTION_FILES) {
+      const file = path.join(folder, name);
+      if (loaded.has(file)) continue;
+      loaded.add(file);
+      const read = await readIfPresent(file);
+      if (read) found.push(read);
+    }
+  }
+  return found;
+}
+
 async function readIfPresent(file: string): Promise<InstructionFile | undefined> {
   try {
     const content = (await fs.readFile(file, "utf8")).trim();

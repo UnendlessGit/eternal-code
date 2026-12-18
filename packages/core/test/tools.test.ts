@@ -164,14 +164,14 @@ describe("bash", () => {
     await expect(run(bashTool, { command: "sleep 20" }, toolContext(cwd, controller.signal))).rejects.toThrow(/interrupted/);
   });
 
-  it("cuts very long output in the middle", async () => {
+  it("shows the start and end of very long output and saves the rest", async () => {
     const cwd = await tempDir();
     const result = await run(bashTool, { command: "seq 1 50000" }, toolContext(cwd));
     const text = String(result.content);
-    expect(text.length).toBeLessThan(31_000);
+    expect(text.length).toBeLessThan(13_000);
     expect(text).toContain("characters omitted");
     expect(text.startsWith("1\n2\n")).toBe(true);
-    expect(text.trimEnd().endsWith("50000")).toBe(true);
+    expect(text).toMatch(/50000\n\n\[The output was [\d,]+ characters/);
   });
 });
 
@@ -226,5 +226,64 @@ describe("glob and grep", () => {
     await fs.writeFile(path.join(cwd, "src/lib/trace.log"), "TODO hidden\n");
     const result = await run(grepTool, { pattern: "TODO", path: "src/lib" }, toolContext(cwd));
     expect(result.content).toBe(path.join("src", "lib", "util.ts"));
+  });
+});
+
+describe("long command output", () => {
+  it("goes to a file the agent can read without asking", async () => {
+    const { bashTool, readFileTool, PermissionManager } = await import("../src/index");
+    const { toolContext, tempDir } = await import("./helpers");
+    const cwd = await tempDir();
+    const out = await bashTool.run({ command: "for i in $(seq 1 6000); do echo \"line $i with some padding text\"; done" }, toolContext(cwd));
+    const text = String(out.content);
+    expect(text).toContain("line 1 with");
+    expect(text).toContain("line 6000 with");
+    const file = /All of it is in (\S+): read/.exec(text)?.[1];
+    expect(file).toBeTruthy();
+    const full = await (await import("node:fs/promises")).readFile(file!, "utf8");
+    expect(full.split("\n").filter(Boolean)).toHaveLength(6000);
+    const permissions = new PermissionManager({ mode: "ask" });
+    expect(await permissions.check(readFileTool, { path: file! }, cwd, new AbortController().signal)).toEqual({ allowed: true });
+  });
+});
+
+describe("edit_file forgives whitespace", () => {
+  const ctx = async () => {
+    const { toolContext, tempDir } = await import("./helpers");
+    const cwd = await tempDir();
+    return { cwd, context: toolContext(cwd) };
+  };
+
+  it("matches when only trailing whitespace differs", async () => {
+    const { editFileTool, readFileTool } = await import("../src/index");
+    const { cwd, context } = await ctx();
+    const fs = await import("node:fs/promises");
+    await fs.writeFile(`${cwd}/a.ts`, "function f() {   \n  return 1;\n}\n");
+    await readFileTool.run({ path: "a.ts" }, context);
+    const out = await editFileTool.run({ path: "a.ts", old_string: "function f() {\n  return 1;", new_string: "function f() {\n  return 2;", replace_all: false }, context);
+    expect(String(out.content)).toContain("whitespace was ignored");
+    expect(await fs.readFile(`${cwd}/a.ts`, "utf8")).toBe("function f() {\n  return 2;\n}\n");
+  });
+
+  it("re-indents the new text when the indentation was off", async () => {
+    const { editFileTool, readFileTool } = await import("../src/index");
+    const { cwd, context } = await ctx();
+    const fs = await import("node:fs/promises");
+    await fs.writeFile(`${cwd}/b.py`, "class A:\n    def go(self):\n        return 1\n");
+    await readFileTool.run({ path: "b.py" }, context);
+    await editFileTool.run({ path: "b.py", old_string: "def go(self):\n    return 1", new_string: "def go(self):\n    return 2", replace_all: false }, context);
+    expect(await fs.readFile(`${cwd}/b.py`, "utf8")).toBe("class A:\n    def go(self):\n        return 2\n");
+  });
+
+  it("still refuses an ambiguous loose match, and points at the closest line", async () => {
+    const { editFileTool, readFileTool, ToolError } = await import("../src/index");
+    const { cwd, context } = await ctx();
+    const fs = await import("node:fs/promises");
+    await fs.writeFile(`${cwd}/c.js`, "  x = 1;\n    x = 1;\nconst total = items.reduce((a, b) => a + b);\n");
+    await readFileTool.run({ path: "c.js" }, context);
+    await expect(editFileTool.run({ path: "c.js", old_string: "x = 1;", new_string: "x = 2;", replace_all: false }, context)).rejects.toThrow(/2 times/);
+    const error = await editFileTool.run({ path: "c.js", old_string: "const total = items.reduce((sum, b) => sum + b);", new_string: "y", replace_all: false }, context).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ToolError);
+    expect(String((error as Error).message)).toContain("closest line is 3");
   });
 });

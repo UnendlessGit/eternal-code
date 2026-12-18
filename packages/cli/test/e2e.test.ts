@@ -162,8 +162,14 @@ describe("eternal-code --print against a local API", () => {
       expect(first.body.cache_control).toEqual({ type: "ephemeral" });
       expect(first.body.fallbacks).toBe("default");
       expect(first.body.system).toContain("You are Eternal Code");
-      expect(first.body.tools.map((t: { name: string }) => t.name)).toEqual(["read_file", "edit_file", "write_file", "glob", "grep", "bash", "todo_write", "ask_user", "exit_plan_mode", "goal", "task"]);
-      expect(first.body.tools.every((t: { eager_input_streaming?: boolean }) => t.eager_input_streaming === true)).toBe(true);
+      expect(first.body.tools.map((t: { name: string }) => t.name)).toEqual([
+        "read_file", "edit_file", "write_file", "glob", "grep", "bash", "bash_output", "kill_shell", "web_fetch",
+        "todo_write", "ask_user", "exit_plan_mode", "goal", "memory", "task", "web_search",
+      ]);
+      // Client tools stream their input; the server-side web search takes no such field.
+      const client = first.body.tools.filter((t: { type?: string }) => !t.type);
+      expect(client.every((t: { eager_input_streaming?: boolean }) => t.eager_input_streaming === true)).toBe(true);
+      expect(first.body.tools.at(-1)).toMatchObject({ type: "web_search_20260318", name: "web_search" });
       expect(String(first.headers["anthropic-beta"])).toContain("server-side-fallback-2026-07-01");
       expect(String(first.headers["anthropic-beta"])).toContain("compact-2026-01-12");
 
@@ -190,7 +196,8 @@ describe("eternal-code --print against a local API", () => {
     try {
       recorded.length = 0;
       script = [toolUseResponse("toolu_2", "bash", { command: "touch made.txt" }), textResponse("I wasn't allowed to run it.")];
-      const { code, stdout } = await runCli(["-p", "--no-save", "touch made.txt"], cwd, home);
+      // Outside the sandbox (on by default, where this would simply run) the command needs approval.
+      const { code, stdout } = await runCli(["-p", "--no-save", "--no-sandbox", "touch made.txt"], cwd, home);
       expect(code).toBe(0);
       expect(stdout.trim()).toBe("I wasn't allowed to run it.");
       await expect(fs.access(path.join(cwd, "made.txt"))).rejects.toThrow();

@@ -8,6 +8,8 @@ export interface ModelRequest {
   maxOutputTokens: number;
   effort?: Effort;
   signal?: AbortSignal;
+  /** The same for every request of one conversation, so providers that route by it hit their prompt cache. */
+  cacheKey?: string;
 }
 
 /** Things that happen while a response streams in. */
@@ -17,7 +19,10 @@ export type ProviderEvent =
   /** The model started writing a tool call; its input is still streaming. */
   | { type: "tool_call_start"; id: string; name: string }
   /** Something the user may want to know, such as a fallback to another model. */
-  | { type: "notice"; message: string };
+  | { type: "notice"; message: string }
+  /** A tool the provider ran on its side (Claude's web search), shown like any other step. */
+  | { type: "tool_call"; id: string; name: string; input: unknown; title: string }
+  | { type: "tool_result"; id: string; name: string; title: string; content: string; isError: boolean; summary?: string; durationMs: number };
 
 export interface Refusal {
   category: string | null;

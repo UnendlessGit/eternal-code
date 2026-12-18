@@ -14,7 +14,9 @@ export type RunStatus =
   /** The run hit the turn limit. */
   | "max_turns"
   /** The answer was cut off at the output limit. */
-  | "max_tokens";
+  | "max_tokens"
+  /** A hook blocked the message before it reached the model. */
+  | "blocked";
 
 export interface RunResult {
   status: RunStatus;
@@ -64,6 +66,12 @@ export type AgentEvent =
     }
   /** Something worth telling the user that isn't an error: a fallback model, compacted context, a refusal. */
   | { type: "notice"; message: string }
+  /** A message the user sent while the agent worked reached it (with the next tool results, or after its answer). */
+  | { type: "steered"; text: string; messageIndex: number }
+  /** The conversation so far was replaced by a summary: earlier messages can't be rewound to any more. */
+  | { type: "compacted" }
+  /** Files and folders the user named with @path went along with their message. */
+  | { type: "attached"; names: string[] }
   /** A turn is being retried, for example after a garbled response. */
   | { type: "retry"; attempt: number; reason: string }
   | { type: "error"; error: EngineError }

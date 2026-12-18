@@ -270,3 +270,15 @@ describe("router", () => {
     expect(router.estimateCost("ollama/llama3.2:1b", { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 })).toBe(0);
   });
 });
+
+describe("lean setup for local models", () => {
+  it("gives small local models the essential tools only", async () => {
+    const { createAgent } = await import("../src/index");
+    const { FakeProvider, tempDir } = await import("./helpers");
+    const cwd = await tempDir();
+    const local = await createAgent({ cwd, model: "ollama/qwen3:0.6b", provider: new FakeProvider([]), persist: false, extensions: false, checkpoints: false });
+    expect(local.agent.tools.map((t) => t.name)).toEqual(["read_file", "edit_file", "write_file", "glob", "grep", "bash", "todo_write", "ask_user", "exit_plan_mode"]);
+    const claude = await createAgent({ cwd, model: "haiku", provider: new FakeProvider([]), persist: false, extensions: false, checkpoints: false });
+    expect(claude.agent.tools.length).toBeGreaterThan(12);
+  });
+});

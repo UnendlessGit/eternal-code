@@ -53,7 +53,7 @@ export const editFileTool = defineTool({
     }
 
     const before = await fs.readFile(filePath, "utf8");
-    const { after, count } = applyEdit(before, input, shown);
+    const { after, count, loose } = applyEdit(before, input, shown);
 
     await context.checkpoint?.(filePath);
     await writeFileAtomic(filePath, after);
@@ -62,7 +62,7 @@ export const editFileTool = defineTool({
     const display = diffDisplay(shown, before, after);
     const replaced = input.replace_all ? count : 1;
     return {
-      content: `Edited ${shown}: replaced ${pluralize(replaced, "occurrence")}.`,
+      content: `Edited ${shown}: replaced ${pluralize(replaced, "occurrence")}.${loose ? " (old_string matched once its whitespace was ignored; check the indentation looks right.)" : ""}`,
       summary: display.type === "diff" ? `+${display.added} -${display.removed}` : "Edited",
       display,
     };
@@ -74,7 +74,7 @@ function applyEdit(
   before: string,
   input: { old_string: string; new_string: string; replace_all: boolean },
   shown: string,
-): { after: string; count: number } {
+): { after: string; count: number; loose?: boolean } {
   let oldText = input.old_string;
   let newText = input.new_string;
   let count = countOccurrences(before, oldText);
@@ -88,9 +88,18 @@ function applyEdit(
       count = crlfCount;
     }
   }
+  if (count === 0 && !input.replace_all) {
+    // Models often get whitespace slightly wrong: try again ignoring it, as Codex and Gemini CLI do.
+    const loose = looseMatch(before, oldText);
+    if (loose && loose !== "ambiguous") {
+      const replacement = loose.reindent ? reindent(newText, loose.reindent.from, loose.reindent.to) : newText.replace(/\n$/, "");
+      return { after: before.slice(0, loose.start) + replacement + before.slice(loose.end), count: 1, loose: true };
+    }
+  }
   if (count === 0) {
     throw new ToolError(
       `old_string was not found in ${shown}. It must match exactly, including whitespace and indentation. ` +
+        closestLine(before, oldText) +
         "Read the file again and copy the text precisely.",
     );
   }
@@ -105,6 +114,62 @@ function applyEdit(
     ? before.split(oldText).join(newText)
     : before.slice(0, index) + newText + before.slice(index + oldText.length);
   return { after, count };
+}
+
+/**
+ * Finds old_string line by line with whitespace forgiven: first trailing whitespace, then indentation.
+ * Only a single match counts. Returns where it is, and how to re-indent the new text to fit.
+ */
+function looseMatch(text: string, search: string): { start: number; end: number; reindent?: { from: string; to: string } } | "ambiguous" | undefined {
+  const fileLines = text.split("\n");
+  const wanted = search.replace(/\n$/, "").split("\n");
+  if (wanted.every((l) => !l.trim())) return undefined;
+  for (const mode of ["trailing", "indent"] as const) {
+    const norm = (line: string) => (mode === "trailing" ? line.replace(/\s+$/, "") : line.trim());
+    const target = wanted.map(norm);
+    const hits: number[] = [];
+    for (let i = 0; i + target.length <= fileLines.length && hits.length < 2; i++) {
+      if (target.every((t, j) => norm(fileLines[i + j]!) === t)) hits.push(i);
+    }
+    if (hits.length > 1) return "ambiguous";
+    if (hits.length === 1) {
+      const first = hits[0]!;
+      const start = fileLines.slice(0, first).reduce((n, l) => n + l.length + 1, 0);
+      const end = start + fileLines.slice(first, first + target.length).join("\n").length;
+      if (mode === "trailing") return { start, end };
+      const at = wanted.findIndex((l) => l.trim());
+      const from = /^\s*/.exec(wanted[at]!)![0];
+      const to = /^\s*/.exec(fileLines[first + at]!)![0];
+      return { start, end, ...(from !== to ? { reindent: { from, to } } : {}) };
+    }
+  }
+  return undefined;
+}
+
+/** Swaps one leading indentation for another on every line that has it. */
+function reindent(text: string, from: string, to: string): string {
+  return text
+    .replace(/\n$/, "")
+    .split("\n")
+    .map((line) => (from && line.startsWith(from) ? to + line.slice(from.length) : !from && line.trim() ? to + line : line))
+    .join("\n");
+}
+
+/** A hint naming the file line most like the first line of old_string. */
+function closestLine(text: string, search: string): string {
+  const first = search.split("\n").find((l) => l.trim())?.trim();
+  if (!first) return "";
+  const words = new Set(first.split(/\W+/).filter((w) => w.length > 1));
+  if (words.size === 0) return "";
+  let best = { score: 0, line: 0, text: "" };
+  text.split("\n").forEach((line, i) => {
+    const theirs = line.split(/\W+/).filter((w) => w.length > 1);
+    if (!theirs.length) return;
+    const shared = theirs.filter((w) => words.has(w)).length;
+    const score = shared / Math.max(words.size, theirs.length);
+    if (score > best.score) best = { score, line: i + 1, text: line.trim() };
+  });
+  return best.score >= 0.5 ? `The closest line is ${best.line}: \`${best.text.slice(0, 160)}\`. ` : "";
 }
 
 function countOccurrences(text: string, search: string): number {

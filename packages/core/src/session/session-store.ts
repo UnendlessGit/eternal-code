@@ -107,6 +107,20 @@ export class Session {
   flush(): Promise<void> {
     return this.#writes;
   }
+
+  /** Snapshots taken around each run, by the index of the run's first message. */
+  async loadCheckpoints(): Promise<Record<string, { before: string; after?: string }>> {
+    try {
+      return JSON.parse(await fs.readFile(this.file.replace(/\.jsonl$/, ".checkpoints.json"), "utf8"));
+    } catch {
+      return {};
+    }
+  }
+
+  async saveCheckpoints(data: Record<string, { before: string; after?: string }>): Promise<void> {
+    await fs.mkdir(path.dirname(this.file), { recursive: true });
+    await fs.writeFile(this.file.replace(/\.jsonl$/, ".checkpoints.json"), JSON.stringify(data), { mode: 0o600 });
+  }
 }
 
 async function readMessages(file: string): Promise<Message[]> {
@@ -185,7 +199,7 @@ export async function listSessions(cwd: string): Promise<SessionInfo[]> {
           if (parsed.type === "meta") meta = parsed;
           else {
             count++;
-            if (!title && parsed.message.role === "user") title = messageText(parsed.message).trim().replace(/^(\/[\w-]+\s+)+/, "").split("\n")[0] ?? "";
+            if (!title && parsed.message.role === "user") title = titleOf(messageText(parsed.message));
           }
         } catch {
           // Skip damaged lines.
@@ -205,4 +219,81 @@ export async function listSessions(cwd: string): Promise<SessionInfo[]> {
     }
   }
   return infos.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export interface SessionMatch {
+  id: string;
+  /** The folder the session was saved under. */
+  cwd: string;
+  updatedAt: string;
+  /** The words around the first match. */
+  snippet: string;
+  /** Who said it. */
+  role: "user" | "assistant";
+}
+
+/**
+ * Finds sessions that mention `query` (case ignored) in what you or the agent wrote, newest first.
+ * Reads the folders' session files directly; stops after `limit` sessions.
+ */
+export async function searchSessions(folders: string[], query: string, limit = 20): Promise<SessionMatch[]> {
+  const needle = query.trim().toLowerCase();
+  if (needle.length < 2) return [];
+  const files: Array<{ file: string; cwd: string; mtime: number }> = [];
+  for (const cwd of folders) {
+    const dir = sessionsDir(cwd);
+    let names: string[] = [];
+    try {
+      names = await fs.readdir(dir);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      if (!name.endsWith(".jsonl")) continue;
+      const file = path.join(dir, name);
+      try {
+        files.push({ file, cwd, mtime: (await fs.stat(file)).mtimeMs });
+      } catch {
+        // Gone meanwhile.
+      }
+    }
+  }
+  files.sort((a, b) => b.mtime - a.mtime);
+  const matches: SessionMatch[] = [];
+  for (const { file, cwd, mtime } of files) {
+    if (matches.length >= limit) break;
+    let text: string;
+    try {
+      text = await fs.readFile(file, "utf8");
+    } catch {
+      continue;
+    }
+    // Cheap check before parsing anything.
+    if (!text.toLowerCase().includes(needle)) continue;
+    for (const line of text.split("\n")) {
+      if (!line.includes('"type":"message"')) continue;
+      let parsed: MessageLine;
+      try {
+        parsed = JSON.parse(line) as MessageLine;
+      } catch {
+        continue;
+      }
+      const words = messageText(parsed.message).replace(/<eternal-note[\s\S]*?<\/eternal-note>/g, "");
+      const at = words.toLowerCase().indexOf(needle);
+      if (at < 0) continue;
+      const start = Math.max(0, at - 50);
+      const snippet = (start > 0 ? "…" : "") + words.slice(start, at + needle.length + 70).replace(/\s+/g, " ").trim() + (at + needle.length + 70 < words.length ? "…" : "");
+      matches.push({ id: path.basename(file, ".jsonl"), cwd, updatedAt: new Date(mtime).toISOString(), snippet, role: parsed.message.role });
+      break;
+    }
+  }
+  return matches;
+}
+
+/** A session's title from its first message: the goal for a goal session, otherwise the first line, without the app's
+ * notes or leading slash commands. */
+export function titleOf(text: string): string {
+  const goal = /^<eternal-note kind="goal">\nThe user set a goal for this session:\n(.+)/.exec(text.trim());
+  if (goal) return goal[1]!.trim();
+  return text.replace(/<eternal-note[^>]*>[\s\S]*?<\/eternal-note>/g, "").trim().replace(/^(\/[\w-]+\s+)+/, "").split("\n")[0] ?? "";
 }

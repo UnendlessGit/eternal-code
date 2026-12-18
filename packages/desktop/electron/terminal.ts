@@ -45,7 +45,8 @@ export class Terminals {
       cols: Math.max(20, cols),
       rows: Math.max(5, rows),
       cwd: existsSync(cwd) ? cwd : os.homedir(),
-      env: { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "EternalCode" } as Record<string, string>,
+      // No reverse-video "%" from zsh for output without a final newline.
+      env: { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "EternalCode", PROMPT_EOL_MARK: "" } as Record<string, string>,
     });
     term.onData((data) => this.sink.data(id, data));
     term.onExit(({ exitCode }) => {

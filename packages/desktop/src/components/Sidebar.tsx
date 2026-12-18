@@ -3,16 +3,19 @@ import {
   Archive,
   ArchiveRestore,
   BookOpen,
+  CalendarClock,
   ChevronRight,
+  Code2,
   Download,
   Ellipsis,
   FolderInput,
   FolderOpen,
   FolderPlus,
+  GitBranchPlus,
   GitFork,
   Layers,
-  MailOpen,
   Mail,
+  MailOpen,
   PanelLeftClose,
   Pencil,
   Pin,
@@ -36,6 +39,7 @@ const EMPTY_LISTS: Record<string, SessionSummary[]> = {};
 const PAGE = 6;
 
 function SessionMenu({ session, onRename, open, onClose }: { session: SessionSummary; onRename: () => void; open: boolean; onClose: () => void }) {
+  const editors = useEditors();
   const sections = useStore((s) => s.app?.library.sections ?? []);
   const noFolder = session.projectPath.startsWith((store.get().app?.chatsDir ?? "@") + "/");
   return (
@@ -46,6 +50,9 @@ function SessionMenu({ session, onRename, open, onClose }: { session: SessionSum
         subWidth={200}
         submenu={
           <>
+            {editors.filter((e) => e.id !== "xcode").map((e) => (
+              <MenuItem key={e.id} icon={<Code2 size={15} strokeWidth={1.7} />} label={e.name} onSelect={() => void api.openFolderIn(session.projectPath, e.id)} />
+            ))}
             <MenuItem icon={<FolderOpen size={15} strokeWidth={1.7} />} label="Finder" onSelect={() => api.revealInFinder(session.projectPath)} />
             <MenuItem
               icon={<SquareTerminal size={15} strokeWidth={1.7} />}
@@ -124,6 +131,8 @@ function SessionRow({ session }: { session: SessionSummary }) {
   return (
     <div
       className={`session-item${active ? " active" : ""}`}
+      data-session-id={session.id}
+      data-project={session.projectPath}
       role="button"
       tabIndex={0}
       onClick={() => !renaming && void actions.openSession(session.projectPath, session.id)}
@@ -152,6 +161,16 @@ function SessionRow({ session }: { session: SessionSummary }) {
         />
       ) : (
         <span className="title" style={session.unread && !active ? { color: "var(--ink)", fontWeight: 500 } : undefined}>{title}</span>
+      )}
+      {!renaming && session.worktree && (
+        <span className="wt" title="Works in its own worktree">
+          <GitBranchPlus size={12} />
+        </span>
+      )}
+      {!renaming && session.scheduled && (
+        <span className="wt" title={`Run by the scheduled task "${session.scheduled}"`}>
+          <CalendarClock size={12} />
+        </span>
       )}
       {!renaming && <span className="when">{timeAgo(session.updatedAt)}</span>}
       {!renaming && (
@@ -194,11 +213,15 @@ interface GroupInfo {
 }
 
 function GroupMenu({ group, open, onClose }: { group: GroupInfo; open: boolean; onClose: () => void }) {
+  const editors = useEditors();
   return (
     <Menu open={open} onClose={onClose} place="bottom-end" width={220}>
       {group.kind === "project" && (
         <>
           <MenuItem icon={<Plus size={15} strokeWidth={1.7} />} label="New session" onSelect={() => actions.goHome(group.path)} />
+          {editors.filter((e) => e.id !== "xcode").slice(0, 2).map((e) => (
+            <MenuItem key={e.id} icon={<Code2 size={15} strokeWidth={1.7} />} label={`Open in ${e.name}`} onSelect={() => void api.openFolderIn(group.path!, e.id)} />
+          ))}
           <MenuItem icon={<FolderOpen size={15} strokeWidth={1.7} />} label="Show in Finder" onSelect={() => api.revealInFinder(group.path!)} />
           <MenuSeparator />
           <MenuItem icon={<X size={15} strokeWidth={1.7} />} label="Remove from sidebar" onSelect={() => void api.removeProject(group.path!)} />
@@ -324,7 +347,9 @@ export function Sidebar() {
   }, [ordered]);
   if (!app) return null;
   const byKey = new Map(ordered.map((g) => [g.key, g]));
-  const authLabel = app.auth.source === "ant" ? "Claude Console" : app.auth.source === "api-key" ? "API key" : app.auth.source === "environment" ? "Environment key" : "Not signed in";
+  // How Claude is connected (or the ChatGPT plan, when that's what's set up).
+  const authLabel =
+    app.auth.source === "ant" ? "Signed in with Claude" : app.auth.source === "api-key" ? "Claude API key" : app.auth.source === "environment" ? "Claude key from the environment" : app.chatgpt ? "ChatGPT plan" : "Not signed in";
   return (
     <motion.nav className="sidebar" aria-label="Projects and sessions" initial={{ x: -16, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: -16, opacity: 0 }} transition={{ type: "spring", stiffness: 700, damping: 50 }}>
       <PatternBackground level="subtle" style={{ left: -60, top: -20, width: 820 }} />
@@ -378,15 +403,15 @@ export function Sidebar() {
         <span className="anchor" style={{ marginTop: 14, width: "100%" }}>
           <button className="side-item" style={{ color: "var(--ink-4)" }} {...addMenu.trigger}>
             <FolderPlus size={16} strokeWidth={1.7} />
-            Add…
+            Open project…
           </button>
           <Menu open={addMenu.open} onClose={addMenu.close} place="top-start" width={230}>
-            <MenuItem icon={<FolderOpen size={15} strokeWidth={1.7} />} label="Open a project folder…" right="⌘O" onSelect={() => void actions.openProject()} />
+            <MenuItem icon={<FolderOpen size={15} strokeWidth={1.7} />} label="Open project…" right="⌘O" onSelect={() => void actions.openProject()} />
             <MenuItem icon={<Layers size={15} strokeWidth={1.7} />} label="New section…" onSelect={() => actions.newSection()} />
           </Menu>
         </span>
       </div>
-      <button className="profile" onClick={() => actions.openSettings("general")} title="Settings (⌘,)">
+      <button className="profile" onClick={() => actions.openSettings("general")} title="Settings (⌘,)" aria-label="Settings">
         <span className="avatar">{app.userName.charAt(0).toUpperCase()}</span>
         <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
           <span style={{ fontSize: 13.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{app.userName}</span>
@@ -395,4 +420,18 @@ export function Sidebar() {
       </button>
     </motion.nav>
   );
+}
+
+let editorList: Array<{ id: string; name: string }> | undefined;
+/** Code editors on this Mac, for the "Open in" menus (asked once). */
+function useEditors(): Array<{ id: string; name: string }> {
+  const [list, setList] = useState(editorList ?? []);
+  useEffect(() => {
+    if (editorList) return;
+    void api.editors().then((found) => {
+      editorList = found;
+      setList(found);
+    }, () => undefined);
+  }, []);
+  return list;
 }

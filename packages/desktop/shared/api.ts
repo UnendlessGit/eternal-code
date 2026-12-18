@@ -1,8 +1,25 @@
+import type { Schedule } from "./schedule";
+import type { ContextBreakdown } from "@eternal-code/core";
 /**
  * The contract between the app's main process (which runs the engine) and
  * its window. Everything here crosses the IPC boundary, so it is plain data.
  */
+import type { HookEntry, HookEvent, McpServerConfig, McpServerState, SettingsScope } from "@eternal-code/core";
 import type { TimelineItem } from "./timeline";
+
+/** A command the agent left running in the background (a dev server, a watcher). */
+export interface ShellInfo {
+  id: string;
+  command: string;
+  description?: string;
+  status: "running" | "exited" | "killed";
+  exitCode: number | null;
+  startedAt: number;
+  endedAt?: number;
+  tail: string;
+  /** The first local address it printed (a dev server's). */
+  url?: string;
+}
 
 /** "none" turns reasoning off, on models that allow it (local ones). */
 export type Effort = "none" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -30,14 +47,15 @@ export type ToolDisplay =
   | { type: "diff"; path: string; patch: string; added: number; removed: number; created?: boolean }
   | { type: "text"; text: string }
   | { type: "todo"; items: TodoItem[] }
-  | { type: "answer"; question: string; answer: string };
+  | { type: "answer"; question: string; answer: string }
+  | { type: "image"; mediaType: string; data: string };
 
 export interface WireError {
   kind: string;
   message: string;
 }
 
-export type RunStatus = "completed" | "aborted" | "error" | "refused" | "max_turns" | "max_tokens";
+export type RunStatus = "completed" | "aborted" | "error" | "refused" | "max_turns" | "max_tokens" | "blocked";
 
 export interface WireResult {
   status: RunStatus;
@@ -70,6 +88,8 @@ export type WireEvent =
     }
   | { type: "usage"; model: string; usage: Usage; total: Usage; costUsd: number | undefined; totalCostUsd: number | undefined }
   | { type: "notice"; message: string }
+  | { type: "compacted" }
+  | { type: "attached"; names: string[] }
   | { type: "retry"; attempt: number; reason: string }
   | { type: "error"; error: WireError }
   | { type: "done"; result: WireResult };
@@ -82,8 +102,12 @@ export interface ApprovalRequest {
   title: string;
   key: string;
   outsideWorkspace: boolean;
+  /** A command asking to run outside the sandbox. */
+  outsideSandbox?: boolean;
   suggestedRule: string;
   preview?: ToolDisplay;
+  /** What a tool without a command or path is called with (MCP tools), as JSON. */
+  input?: string;
 }
 
 export interface QuestionRequest {
@@ -120,7 +144,7 @@ export interface Goal {
 /** Something that happened in a session, pushed to the window. */
 export type SessionEvent =
   | { type: "agent"; event: WireEvent }
-  | { type: "user"; id: string; text: string; images: number; messageIndex: number; at: number }
+  | { type: "user"; id: string; text: string; images: number; messageIndex: number; at: number; steered?: boolean }
   | { type: "question"; request: QuestionRequest }
   | { type: "question_answered"; requestId: string; answer: string }
   | { type: "rewound"; messageIndex: number }
@@ -132,12 +156,18 @@ export type SessionEvent =
   | { type: "options"; options: SessionOptions }
   | { type: "title"; title: string }
   /** The goal changed; a note adds a quiet line to the chat. */
-  | { type: "goal"; goal: Goal | null; note?: string };
+  | { type: "goal"; goal: Goal | null; note?: string }
+  | { type: "shells"; shells: ShellInfo[] }
+  | { type: "settings"; untrusted?: UntrustedSettings; hooks: number; sandbox?: { network: boolean } }
+  /** Every file a run changed, commands' changes included. */
+  | { type: "run_changes"; runIndex: number; files: RunFile[] };
 
 export interface SessionOptions {
   model: string;
   effort: Effort;
   mode: PermissionMode;
+  /** At creation: work in a new git worktree, named from this hint. */
+  worktree?: { hint: string };
 }
 
 export interface SessionView {
@@ -165,6 +195,18 @@ export interface SessionView {
   noFolder: boolean;
   startedAt: number;
   goal: Goal | null;
+  shells: ShellInfo[];
+  /** The project's shared settings that wait for you to trust the project. */
+  untrusted?: UntrustedSettings;
+  /** Hook commands set up for this session. */
+  hooks: number;
+  /** Commands run in the sandbox, with or without internet; absent when they don't. */
+  sandbox?: { network: boolean };
+  /** Files each run changed (by the run's first message), from project snapshots. */
+  runChanges: Record<number, RunFile[]>;
+  /** Where the agent works: the project, or its worktree. */
+  cwd: string;
+  worktree?: WorktreeInfo;
 }
 
 export interface SessionSummary {
@@ -177,15 +219,34 @@ export interface SessionSummary {
   unread?: boolean;
   archived?: boolean;
   section?: string;
+  /** Works in its own git worktree. */
+  worktree?: boolean;
+  /** Started by a scheduled task (its name). */
+  scheduled?: string;
+}
+
+export interface WorktreeInfo {
+  path: string;
+  branch: string;
+  /** The branch it started from, to merge back into. */
+  base: string;
 }
 
 export interface SessionMeta {
+  /** The session works in its own git worktree. */
+  worktree?: WorktreeInfo;
   goal?: Goal;
   title?: string;
   pinned?: boolean;
   unread?: boolean;
   archived?: boolean;
   section?: string;
+  /** Started by this scheduled task. */
+  scheduled?: string;
+  /** A scheduled run in a worktree: check once it's done whether the worktree holds anything. */
+  scheduledCleanup?: boolean;
+  /** Its model, effort and permission mode, to reopen it the same way. */
+  options?: { model?: string; effort?: Effort; mode?: PermissionMode };
 }
 
 export interface Section {
@@ -271,9 +332,71 @@ export interface AppSettings {
   defaultEffort: Effort;
   defaultMode: PermissionMode;
   sounds: boolean;
+  /** The macOS sandbox for commands: on, and whether it lets them reach the internet. */
+  sandbox: { enabled: boolean; network: boolean };
+  /** OpenRouter, Gemini and other OpenAI-compatible services, with the models to offer from each. */
+  services: ServiceSettings[];
+  /** Let the agent keep lasting facts between sessions. */
+  memory: boolean;
+  /** Where file references open: "auto" (the first editor found), an editor's id, or "system" (the file's default app). */
+  editor: string;
 }
 
+export interface ServiceSettings {
+  id: string;
+  name: string;
+  baseUrl: string;
+  reasoning?: "reasoning_effort" | "openrouter";
+  /** The models shown in the model menu. */
+  models: string[];
+}
+
+export type { McpServerConfig, McpServerState, McpStatus } from "@eternal-code/core";
+
+export type { HookEntry, HookEvent, SettingsScope } from "@eternal-code/core";
+
+/** What a project's shared settings would add once you trust it. */
+export interface UntrustedSettings {
+  allow: string[];
+  hooks: number;
+}
+
+export interface RunFile {
+  path: string;
+  status: "added" | "modified" | "deleted";
+  added: number;
+  removed: number;
+}
+
+export type RewindTarget = "both" | "code" | "conversation";
+
+export type McpAction =
+  | { type: "add"; name: string; config: McpServerConfig }
+  | { type: "remove"; name: string }
+  | { type: "enable"; name: string; on: boolean }
+  | { type: "approve"; name: string }
+  | { type: "reconnect"; name: string }
+  | { type: "import"; from: string };
+
 export type AuthSource = "api-key" | "environment" | "ant" | "none";
+
+/** A prompt that runs by itself on a schedule while the app is open, each time as a new session. */
+export interface ScheduledTask {
+  id: string;
+  name: string;
+  prompt: string;
+  projectPath: string;
+  schedule: Schedule;
+  mode: PermissionMode;
+  /** Run in a new git worktree each time, so runs never touch your working copy. */
+  worktree?: boolean;
+  enabled: boolean;
+  createdAt: string;
+  lastRun?: string;
+  lastSessionId?: string;
+  /** Why the last run didn't start. */
+  lastError?: string;
+}
 
 export interface AppState {
   version: string;
@@ -286,6 +409,15 @@ export interface AppState {
   chatsDir: string;
   /** Local model servers found on this computer. */
   localServers: LocalServerInfo[];
+  /** Whether this computer can sandbox commands (macOS). */
+  sandboxAvailable: boolean;
+  /** Signed in with ChatGPT: the account, and whether its plan may pay for requests. */
+  chatgpt?: { email: string; plan: boolean };
+  /** An OpenAI API key is set (saved here, or in the environment). */
+  openai: { key: "saved" | "environment" | "none" };
+  /** Services that have a key saved. */
+  serviceKeys: string[];
+  scheduledTasks: ScheduledTask[];
 }
 
 export interface ModelOption {
@@ -332,6 +464,22 @@ export interface ChangesInfo {
   isGit: boolean;
   branch: string | undefined;
   files: ChangedFile[];
+  /** Commits not pushed yet, and commits on the remote not pulled. */
+  ahead?: number;
+  behind?: number;
+  upstream?: string;
+  /** The remote to push to, if there is one. */
+  remote?: string;
+}
+
+/** A comment on a line of the diff, sent to the agent with the others. */
+export interface ReviewComment {
+  file: string;
+  line: number;
+  /** A removed line ("old") or one that's there now ("new"). */
+  side: "old" | "new";
+  code: string;
+  text: string;
 }
 
 export interface SendInput {
@@ -370,21 +518,43 @@ export interface EternalApi {
   /** Drops the conversation from a user message on and sends new text in its place (edit, retry). */
   resend(sessionId: string, messageIndex: number, input: SendInput): Promise<void>;
   undoRun(sessionId: string, runIndex: number): Promise<{ ok: boolean; restored: string[]; message?: string }>;
-  compact(sessionId: string): Promise<{ ok: boolean; message: string }>;
+  /** Goes back to before a message: its code, the conversation, or both. With the conversation, returns the message's text to edit. */
+  /** A run's patch for one file, from project snapshots. */
+  runDiff(sessionId: string, runIndex: number, file: string): Promise<string>;
+  /** What fills a session's context window, by kind. */
+  contextBreakdown(sessionId: string): Promise<ContextBreakdown | null>;
+  rewind(sessionId: string, messageIndex: number, what: RewindTarget): Promise<{ ok: boolean; restored: string[]; text?: string; message?: string }>;
+  /** Summarizes the conversation; `instructions` say what to keep in focus. */
+  compact(sessionId: string, instructions?: string): Promise<{ ok: boolean; message: string }>;
   answerQuestion(sessionId: string, requestId: string, answer: string): Promise<void>;
   /** Sets or changes the goal; a change reaches the agent without a chat message. */
   setGoal(sessionId: string, text: string): Promise<void>;
   goalAction(sessionId: string, action: "pause" | "resume" | "clear"): Promise<void>;
+  killShell(sessionId: string, shellId: string): Promise<void>;
   exportSession(sessionId: string, projectPath: string): Promise<void>;
   /** The path of a file dropped or chosen in the window (empty in a browser). */
   pathForFile(file: File): string;
   /** Skills and subagents from every source, each marked with whether its source is switched on. */
   listSkills(projectPath: string | null): Promise<{ skills: SkillSummary[]; agents: AgentSummary[]; sources: SkillSourceInfo[] }>;
   getRules(): Promise<{ allow: string[]; deny: string[] }>;
+  /** Adds or replaces a scheduled task. */
+  saveScheduledTask(task: ScheduledTask): Promise<void>;
+  deleteScheduledTask(id: string): Promise<void>;
+  /** Runs a scheduled task now; resolves with the new session. */
+  runScheduledTask(id: string): Promise<{ sessionId: string; projectPath: string } | null>;
+  /** Commands and sites you allowed for one project from an approval card (kept outside the repository). */
+  getProjectRules(projectPath: string): Promise<string[]>;
+  setProjectRules(projectPath: string, allow: string[]): Promise<void>;
   setRules(rules: { allow: string[]; deny: string[] }): Promise<void>;
   pickFiles(): Promise<string[]>;
   pickFolder(): Promise<string | null>;
   openPath(path: string): void;
+  /** Opens a project folder in a code editor (the one given, or the usual one). */
+  openFolderIn(folder: string, editorId?: string): Promise<boolean>;
+  /** Code editors installed on this Mac. */
+  editors(): Promise<Array<{ id: string; name: string }>>;
+  /** Opens a file an answer mentions (relative to the project, or found in it by name), at a line if given. */
+  openFileRef(projectPath: string, ref: string, line?: number): Promise<boolean>;
   onSessions(callback: (projectPath: string, sessions: SessionSummary[]) => void): Unsubscribe;
   /** projectPath null starts a chat without a project folder. */
   createSession(projectPath: string | null, options?: Partial<SessionOptions>): Promise<SessionView>;
@@ -403,6 +573,27 @@ export interface EternalApi {
   fileDiff(projectPath: string, file: string): Promise<string>;
   discardFile(projectPath: string, file: string): Promise<{ ok: boolean; message?: string }>;
   commit(projectPath: string, message: string, files: string[]): Promise<{ ok: boolean; message: string }>;
+  /** Writes a commit message for the current changes. */
+  suggestCommitMessage(projectPath: string): Promise<{ ok: boolean; message: string }>;
+  push(projectPath: string): Promise<{ ok: boolean; message: string }>;
+  /** What the agent remembered: about you, and about a project. */
+  getMemory(projectPath: string | null): Promise<{ user: string; project: string; limits: { user: number; project: number } }>;
+  setMemory(projectPath: string | null, scope: "user" | "project", text: string): Promise<{ ok: boolean; message?: string }>;
+  /** A side question (/btw): answered from the session, not added to it. */
+  sideQuestion(sessionId: string, question: string): Promise<{ ok: boolean; text: string }>;
+  /** Sessions whose messages mention the words, newest first. */
+  searchSessions(query: string): Promise<Array<{ id: string; projectPath: string; snippet: string; role: "user" | "assistant"; updatedAt: string }>>;
+  /** "Continue with ChatGPT": signs in in the browser. */
+  chatgptSignIn(newAccount?: boolean): Promise<{ ok: boolean; message: string; first?: boolean }>;
+  chatgptSignOut(): Promise<{ ok: boolean; message: string }>;
+  setOpenAIKey(key: string | null): Promise<AppState>;
+  setServiceKey(id: string, key: string | null): Promise<AppState>;
+  /** A service's models, to pick which to offer. */
+  serviceModels(id: string): Promise<{ ok: boolean; models: Array<{ id: string; name: string }>; message?: string }>;
+  /** Opens GitHub's new pull request form in the browser (needs gh). */
+  openPullRequest(projectPath: string): Promise<{ ok: boolean; message: string }>;
+  /** A worktree session's work: merge it into the branch it came from, or remove the worktree. */
+  worktreeAction(sessionId: string, action: "merge" | "remove"): Promise<{ ok: boolean; message: string }>;
 
   terminalStart(projectPath: string, cols: number, rows: number): Promise<string>;
   terminalWrite(id: string, data: string): void;
@@ -415,6 +606,28 @@ export interface EternalApi {
   revealInFinder(path: string): void;
   /** Lists files in a project for @-mentions. */
   findFiles(projectPath: string, query: string): Promise<string[]>;
+  /** MCP servers for a project (or, with null, your own only), connecting them if needed. */
+  mcpServers(projectPath: string | null): Promise<McpServerState[]>;
+  mcpAction(projectPath: string | null, action: McpAction): Promise<McpServerState[]>;
+  /** The config file to edit by hand; created if missing. */
+  mcpConfigFile(projectPath: string | null, scope: "user" | "project"): Promise<string>;
+  /** Servers from Claude Code, Claude Desktop or Cursor that could be brought over. */
+  mcpImportable(): Promise<Array<{ from: string; names: string[] }>>;
+  /** Trust a project: its shared settings' allow rules and hooks apply, to open sessions too. */
+  trustProject(projectPath: string): Promise<void>;
+  listHooks(projectPath: string | null): Promise<HookEntry[]>;
+  saveHook(projectPath: string | null, scope: SettingsScope, hook: { event: HookEvent; matcher?: string; command: string }, remove?: boolean): Promise<HookEntry[]>;
+  /** A settings file to edit by hand; created if missing. */
+  settingsFile(projectPath: string | null, scope: SettingsScope): Promise<string>;
+  /** Whether a project is trusted, and what its shared settings would add. */
+  projectTrust(projectPath: string): Promise<{ trusted: boolean; untrusted?: UntrustedSettings }>;
+  /** Prompts MCP servers offer, as slash commands. */
+  mcpPrompts(projectPath: string | null): Promise<Array<{ command: string; description: string; arguments: Array<{ name: string; required: boolean }> }>>;
+  /** Fills in an MCP prompt with the words after its command. */
+  expandMcpPrompt(projectPath: string | null, command: string, args: string): Promise<{ ok: boolean; text: string }>;
+  /** The agent opened the browser panel (at an address, or as it was). */
+  onBrowserShow(callback: (url: string | null) => void): () => void;
+  onMcp(callback: (projectPath: string | null, states: McpServerState[]) => void): Unsubscribe;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -445,7 +658,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
   defaultModel: "claude-opus-5-5",
   defaultEffort: "high",
   defaultMode: "ask",
-  sounds: false,
+  // Quiet sounds when a session you aren't watching finishes or needs you.
+  sounds: true,
+  sandbox: { enabled: true, network: false },
+  editor: "auto",
+  services: [],
+  memory: true,
 };
 
 /** The sources switched on in settings, as the engine takes them. */

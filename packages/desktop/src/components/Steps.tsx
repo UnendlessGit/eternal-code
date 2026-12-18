@@ -1,18 +1,25 @@
 import { AnimatePresence, motion } from "motion/react";
 import {
   AlertTriangle,
+  AppWindow,
   BookOpen,
   Bot,
+  Brain,
   Check,
   ChevronRight,
+  CircleStop,
   ClipboardList,
   FilePen,
   FilePlus2,
   FileText,
   FolderSearch,
+  Globe,
   Goal,
+  Link2,
   ListTodo,
   MessageCircleQuestion,
+  Plug,
+  ScrollText,
   ShieldQuestion,
   SquareTerminal,
   TextSearch,
@@ -29,6 +36,7 @@ import { Collapse, DotLoader } from "./ui";
 export type Tool = Extract<TimelineItem, { kind: "tool" }>;
 
 const ICONS: Record<string, typeof FileText> = {
+  memory: Brain,
   read_file: FileText,
   edit_file: FilePen,
   write_file: FilePlus2,
@@ -41,6 +49,11 @@ const ICONS: Record<string, typeof FileText> = {
   task: Bot,
   skill: BookOpen,
   goal: Goal,
+  bash_output: ScrollText,
+  kill_shell: CircleStop,
+  web_fetch: Link2,
+  web_search: Globe,
+  browser: AppWindow,
 };
 
 const spring = { type: "spring" as const, stiffness: 700, damping: 42 };
@@ -77,8 +90,8 @@ function Summary({ tool }: { tool: Tool }) {
   if (tool.display?.type === "diff") {
     return (
       <>
-        <span className="sum add">+{tool.display.added}</span>
-        <span className="sum del">−{tool.display.removed}</span>
+        {tool.display.added > 0 && <span className="sum add">+{tool.display.added}</span>}
+        {tool.display.removed > 0 && <span className="sum del">−{tool.display.removed}</span>}
       </>
     );
   }
@@ -88,20 +101,26 @@ function Summary({ tool }: { tool: Tool }) {
   }
   if (!tool.summary) return null;
   const failing = /^Exit code [1-9]|Killed/.test(tool.summary);
-  return <span className={`sum${failing ? " del" : ""}`}>{tool.summary.length > 60 ? tool.summary.slice(0, 58) + "…" : tool.summary}</span>;
+  // "Read app.js · 1 line", not "Read app.js Read 1 line".
+  const verb = tool.title.split(" ")[0];
+  const text = verb && tool.summary.startsWith(verb + " ") ? tool.summary.slice(verb.length + 1) : tool.summary;
+  return <span className={`sum${failing ? " del" : ""}`}>{text.length > 60 ? text.slice(0, 58) + "…" : text}</span>;
 }
 
 function StatusIcon({ tool }: { tool: Tool }) {
   if (tool.status === "writing" || tool.status === "running") return <DotLoader small />;
   if (tool.status === "waiting") return <ShieldQuestion size={14} strokeWidth={1.8} color="var(--ink)" />;
   if (tool.status === "error") return <X size={14} strokeWidth={2} color="var(--del)" />;
-  const Icon = ICONS[tool.name] ?? Wrench;
+  const Icon = ICONS[tool.name] ?? (tool.name.startsWith("mcp__") ? Plug : Wrench);
   return <Icon size={14} strokeWidth={1.7} />;
 }
 
 function Details({ tool }: { tool: Tool }) {
   const command = commandOf(tool);
   if (tool.display?.type === "diff") return <DiffView patch={tool.display.patch} />;
+  if (tool.display?.type === "image") {
+    return <img className="step-image" src={`data:${tool.display.mediaType};base64,${tool.display.data}`} alt={tool.title} />;
+  }
   if (tool.display?.type === "todo") {
     return (
       <div className="todo-list" style={{ padding: "10px 13px" }}>
@@ -154,7 +173,8 @@ export function ToolStep({ tool, defaultOpen, handlers, quiet }: { tool: Tool; d
   if (asking) return <QuestionCard tool={tool} onAnswer={handlers.onQuestion} />;
   return (
     <div className={`step ${tool.status}${open ? " open" : ""}${waiting ? " has-card" : ""}`}>
-      <button className="step-row" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+      {/* While its approval card shows, the card says what it is: no second row with the same title. */}
+      {!waiting && <button className="step-row" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
         <span className="ico">
           <StatusIcon tool={tool} />
         </span>
@@ -162,7 +182,7 @@ export function ToolStep({ tool, defaultOpen, handlers, quiet }: { tool: Tool; d
         <Summary tool={tool} />
         {tool.durationMs !== undefined && tool.durationMs >= 1500 && tool.status === "done" && <span className="sum">{formatDuration(tool.durationMs)}</span>}
         <ChevronRight className="chev" size={13} strokeWidth={2} />
-      </button>
+      </button>}
       <Collapse open={open}>
         <div className="step-body">
           <Details tool={tool} />
@@ -195,7 +215,20 @@ function ApprovalCard({ tool, onAnswer }: { tool: Tool; onAnswer: (requestId: st
     const active = document.activeElement;
     if (!active || active === document.body) allowRef.current?.focus({ preventScroll: true });
   }, []);
-  const heading = approval.kind === "execute" ? "Run this command?" : approval.kind === "edit" ? "Make this change?" : "Read outside the project?";
+  // What's being asked, in the tool's own terms: a command, a site, the browser, an MCP tool.
+  const site = tool.name === "web_fetch" || tool.name === "browser";
+  const heading =
+    tool.name === "browser"
+      ? "Use the browser on this site?"
+      : tool.name === "web_fetch"
+        ? "Fetch from this site?"
+        : tool.name.startsWith("mcp__")
+          ? "Use this tool?"
+          : approval.kind === "execute"
+            ? "Run this command?"
+            : approval.kind === "edit"
+              ? "Make this change?"
+              : "Read outside the project?";
   const ruleLabel = approval.kind === "execute" ? (approval.key.length > 36 ? approval.key.slice(0, 34) + "…" : approval.key) : approval.kind === "edit" ? "edits this session" : "reads here";
   const answer = (a: ApprovalAnswer) => onAnswer(approval.requestId, a);
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -220,7 +253,24 @@ function ApprovalCard({ tool, onAnswer }: { tool: Tool; onAnswer: (requestId: st
           <AlertTriangle size={14} /> This is outside the project folder.
         </div>
       )}
-      {approval.kind === "execute" ? (
+      {approval.kind === "edit" && !approval.outsideWorkspace && approval.suggestedRule !== "edit" && (
+        <div className="ask-warn">
+          <AlertTriangle size={14} /> {guardedReason(approval.key)}
+        </div>
+      )}
+      {approval.outsideSandbox && (
+        <div className="ask-warn">
+          <AlertTriangle size={14} /> Runs outside the sandbox: it can change files anywhere and reach the internet.
+        </div>
+      )}
+      {approval.input ? (
+        <pre className="ask-cmd ask-input">{approval.input}</pre>
+      ) : site ? (
+        <div className="ask-cmd">
+          <Globe size={13} className="ps" style={{ verticalAlign: "-2px", marginRight: 6 }} />
+          {approval.key}
+        </div>
+      ) : approval.kind === "execute" ? (
         <div className="ask-cmd">
           <span className="ps">$ </span>
           {approval.key}
@@ -236,17 +286,22 @@ function ApprovalCard({ tool, onAnswer }: { tool: Tool; onAnswer: (requestId: st
         <button ref={allowRef} className="btn primary" onClick={() => answer({ behavior: "allow" })}>
           Allow <kbd>↵</kbd>
         </button>
-        <button className="btn" onClick={() => answer({ behavior: "allow", remember: "session" })}>
-          Always allow <span className="mono muted" style={{ fontSize: 12 }}>{ruleLabel}</span>
-        </button>
+        {approval.kind === "edit" ? (
+          <button className="btn" onClick={() => answer({ behavior: "allow", remember: "session" })}>
+            {/* Files that make other programs run things (.git, editor tasks) are allowed one at a time. */}
+            {approval.suggestedRule === "edit" ? "Allow all edits this session" : "Allow edits to this file this session"}
+          </button>
+        ) : (
+          // Saved for this project (just you), like Claude Code's "don't ask again"; Settings → Permissions lists it.
+          <button className="btn" title="Saved for this project. Remove it in Settings → Permissions." onClick={() => answer({ behavior: "allow", remember: "project" })}>
+            Always allow <span className="mono muted" style={{ fontSize: 12 }}>{ruleLabel}</span>
+          </button>
+        )}
         <button className="btn ghost" onClick={() => answer({ behavior: "deny" })}>
           Deny
         </button>
       </div>
-      <label className="ask-instead">
-        <span className="muted" style={{ fontSize: 12.5, whiteSpace: "nowrap" }}>Or say what to do instead</span>
-        <input value={instead} onChange={(e) => setInstead(e.target.value)} onKeyDown={onKey} placeholder="Press Enter to send" />
-      </label>
+      <input className="field ask-instead-field" value={instead} onChange={(e) => setInstead(e.target.value)} onKeyDown={onKey} placeholder="Or tell it what to do instead, and press Enter" aria-label="Tell it what to do instead" />
     </motion.section>
   );
 }
@@ -313,24 +368,24 @@ export function QuestionCard({ tool, onAnswer }: { tool: Tool; onAnswer: (reques
           </button>
         </div>
       )}
-      <label className="ask-instead">
-        <span className="muted" style={{ fontSize: 12.5, whiteSpace: "nowrap" }}>{feedback ? "What should change?" : plan ? "Or give feedback" : "Or answer in your own words"}</span>
-        <input
-          autoFocus={feedback}
-          value={other}
-          onChange={(e) => setOther(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && other.trim()) send(plan ? other.trim() : q.multiSelect ? [...picked, other.trim()].join(", ") : other.trim());
-          }}
-          placeholder="Press Enter to send"
-        />
-      </label>
+      <input
+        className="field ask-instead-field"
+        autoFocus={feedback}
+        value={other}
+        onChange={(e) => setOther(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && other.trim()) send(plan ? other.trim() : q.multiSelect ? [...picked, other.trim()].join(", ") : other.trim());
+        }}
+        placeholder={feedback ? "What should change? Press Enter to send" : plan ? "Or give feedback, and press Enter" : "Or answer in your own words, and press Enter"}
+        aria-label={feedback ? "What should change" : plan ? "Feedback on the plan" : "Your own answer"}
+      />
     </motion.section>
   );
 }
 
 const PHRASE: Record<string, (n: number) => string> = {
-  read_file: (n) => `read ${plural(n, "file")}`,
+  memory: () => "updated its memory",
+  read_file: (n) => `read ${n === 1 ? "a file" : plural(n, "file")}`,
   edit_file: (n) => `edited ${n === 1 ? "a file" : plural(n, "file")}`,
   write_file: (n) => `wrote ${n === 1 ? "a file" : plural(n, "file")}`,
   bash: (n) => `ran ${n === 1 ? "a command" : plural(n, "command")}`,
@@ -340,17 +395,33 @@ const PHRASE: Record<string, (n: number) => string> = {
   ask_user: (n) => `asked ${n === 1 ? "a question" : plural(n, "question")}`,
   exit_plan_mode: () => "made a plan",
   goal: () => "reported on the goal",
+  bash_output: (n) => `checked ${n === 1 ? "a background task" : plural(n, "background task")}`,
+  kill_shell: (n) => `stopped ${n === 1 ? "a background task" : plural(n, "background task")}`,
+  web_fetch: (n) => `read ${n === 1 ? "a web page" : plural(n, "web page")}`,
+  web_search: (n) => `searched the web${n > 1 ? ` ${n} times` : ""}`,
+  browser: (n) => `used the browser${n > 1 ? ` ${n} times` : ""}`,
 };
 
 /** "Read 2 files, ran a command": what a run of steps did, in words. */
+const FILE_TOOLS = new Set(["read_file", "edit_file", "write_file"]);
+
 export function describeTools(tools: Tool[]): string {
   const merged = new Map<string, number>();
+  const files = new Map<string, Set<string>>();
   for (const t of tools) {
     if (t.name === "todo_write") continue;
-    const key = t.name === "glob" ? "grep" : t.name;
-    merged.set(key, (merged.get(key) ?? 0) + 1);
+    // MCP tools count by server: "used github ×3".
+    const key = t.name === "glob" ? "grep" : t.name.startsWith("mcp__") ? `mcp:${t.name.split("__")[1]}` : t.name;
+    // Files count once however often they were read or edited.
+    const file = FILE_TOOLS.has(t.name) ? (t.input as { path?: string } | undefined)?.path : undefined;
+    if (file) {
+      const seen = files.get(key) ?? new Set<string>();
+      seen.add(file);
+      files.set(key, seen);
+      merged.set(key, seen.size);
+    } else merged.set(key, (merged.get(key) ?? 0) + 1);
   }
-  const words = [...merged].map(([name, n]) => PHRASE[name]?.(n) ?? `used ${name}${n > 1 ? ` ×${n}` : ""}`);
+  const words = [...merged].map(([name, n]) => PHRASE[name]?.(n) ?? `used ${name.replace(/^mcp:/, "")}${n > 1 ? ` ×${n}` : ""}`);
   if (words.length === 0) return tools.length ? "Updated the task list" : "";
   const text = words.length > 2 ? `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}` : words.join(" and ");
   return text.charAt(0).toUpperCase() + text.slice(1);
@@ -369,11 +440,11 @@ export function StepGroup({ tools, handlers }: { tools: Tool[]; handlers: StepHa
         <span className="title">{describeTools(tools)}</span>
         {added + removed > 0 && (
           <>
-            <span className="sum add">+{added}</span>
-            <span className="sum del">−{removed}</span>
+            {added > 0 && <span className="sum add">+{added}</span>}
+            {removed > 0 && <span className="sum del">−{removed}</span>}
           </>
         )}
-        {errors > 0 && <span className="err">{errors} failed</span>}
+        {errors > 0 && <span className="err-soft" title="Steps that failed along the way">{errors} failed</span>}
         <ChevronRight className="chev" size={13} strokeWidth={2} />
       </button>
       <Collapse open={open}>
@@ -385,4 +456,13 @@ export function StepGroup({ tools, handlers }: { tools: Tool[]; handlers: StepHa
       </Collapse>
     </div>
   );
+}
+
+/** Why an edit to a file other programs act on always asks, even in auto-edit. */
+function guardedReason(file: string): string {
+  const f = file.toLowerCase();
+  if (/(^|[/\\])\.(git|husky)([/\\]|$)/.test(f)) return "Git acts on this file, so edits to it always ask.";
+  if (/(^|[/\\])\.(vscode|idea)([/\\]|$)/.test(f)) return "Your editor acts on this file, so edits to it always ask.";
+  if (/(^|[/\\])(\.envrc|\.tool-versions)$/.test(f)) return "Your shell acts on this file, so edits to it always ask.";
+  return "This file sets what agents may do and run, so edits to it always ask.";
 }

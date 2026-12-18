@@ -156,3 +156,26 @@ describe("models", () => {
     expect(claudeCost("unknown", { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 })).toBeUndefined();
   });
 });
+
+describe("a stalled response", () => {
+  it("stops waiting and says so, instead of hanging", async () => {
+    const http = await import("node:http");
+    const { AnthropicProvider } = await import("../src/providers/anthropic");
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(`event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 0 } } })}\n\n`);
+      // …and then nothing.
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const port = (server.address() as { port: number }).port;
+    try {
+      const provider = new AnthropicProvider({ apiKey: "test", baseURL: `http://127.0.0.1:${port}`, idleTimeoutMs: 300, maxRetries: 0 });
+      const started = Date.now();
+      await expect(provider.send(baseRequest, () => {})).rejects.toThrow(/stalled/);
+      expect(Date.now() - started).toBeLessThan(5000);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+});

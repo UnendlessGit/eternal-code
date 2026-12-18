@@ -1,3 +1,4 @@
+import { EngineError } from "../errors";
 import type { Usage } from "../types";
 import { createLocalProvider, isLocalModel, parseLocalModelId, type LocalServer } from "./local";
 import type { ModelProvider, ModelRequest, ModelResponse, ProviderEvent } from "./provider";
@@ -11,9 +12,16 @@ export interface LocalSettings {
   fetch?: typeof fetch;
 }
 
+/** Model ids for OpenAI: "openai/gpt-…" with an API key, "chatgpt/…" on the user's ChatGPT plan. */
+export function parseOpenAIModelId(model: string): { via: "openai" | "chatgpt"; name: string } | undefined {
+  const match = /^(openai|chatgpt)\/(.+)$/.exec(model);
+  return match ? { via: match[1] as "openai" | "chatgpt", name: match[2]! } : undefined;
+}
+
 /**
  * Sends each request to the provider its model belongs to: "ollama/…", "lmstudio/…" and "splash/…"
- * go to those local servers, everything else to Claude. Switching models mid-conversation just works.
+ * go to those local servers, "openai/…" and "chatgpt/…" to OpenAI, everything else to Claude.
+ * Switching models mid-conversation just works.
  */
 export class ModelRouter implements ModelProvider {
   readonly id = "router";
@@ -22,7 +30,25 @@ export class ModelRouter implements ModelProvider {
   constructor(
     readonly claude: ModelProvider,
     private readonly local: LocalSettings = {},
+    private readonly openai: Partial<Record<"openai" | "chatgpt", ModelProvider>> = {},
+    /** Online OpenAI-compatible services by id: "openrouter/…", "gemini/…". */
+    private readonly services: Record<string, ModelProvider> = {},
   ) {}
+
+  /** The service a model id belongs to, if it names one: "openrouter/anthropic/x" → openrouter, "anthropic/x". */
+  #service(model: string): { provider: ModelProvider; name: string } | undefined {
+    const at = model.indexOf("/");
+    const provider = at > 0 ? this.services[model.slice(0, at)] : undefined;
+    return provider ? { provider, name: model.slice(at + 1) } : undefined;
+  }
+
+  #openai(via: "openai" | "chatgpt"): ModelProvider {
+    const provider = this.openai[via];
+    if (!provider) {
+      throw new EngineError("auth", via === "chatgpt" ? "Sign in with ChatGPT to use this model (Settings → Models and sign-in)." : "Add an OpenAI API key to use this model (Settings → Models and sign-in).");
+    }
+    return provider;
+  }
 
   #provider(server: LocalServer) {
     let provider = this.#local.get(server);
@@ -43,17 +69,26 @@ export class ModelRouter implements ModelProvider {
     return typeof c === "number" ? c : c?.[server];
   }
 
-  send(request: ModelRequest, onEvent: (event: ProviderEvent) => void): Promise<ModelResponse> {
+  async send(request: ModelRequest, onEvent: (event: ProviderEvent) => void): Promise<ModelResponse> {
+    const openai = parseOpenAIModelId(request.model);
+    if (openai) return this.#openai(openai.via).send({ ...request, model: openai.name }, onEvent);
+    const service = this.#service(request.model);
+    if (service) return service.provider.send({ ...request, model: service.name }, onEvent);
     const local = parseLocalModelId(request.model);
     if (!local) return this.claude.send(request, onEvent);
     return this.#provider(local.server).send({ ...request, model: local.name }, onEvent);
   }
 
   estimateCost(model: string, usage: Usage): number | undefined {
+    if (parseOpenAIModelId(model) || this.#service(model)) return undefined;
     return isLocalModel(model) ? 0 : this.claude.estimateCost?.(model, usage);
   }
 
   contextWindow(model: string): number | undefined {
+    const openai = parseOpenAIModelId(model);
+    if (openai) return this.openai[openai.via]?.contextWindow?.(openai.name);
+    const service = this.#service(model);
+    if (service) return service.provider.contextWindow?.(service.name);
     const local = parseLocalModelId(model);
     return local ? this.#provider(local.server).contextWindow(local.name) : this.claude.contextWindow?.(model);
   }

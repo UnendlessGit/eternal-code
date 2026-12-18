@@ -74,6 +74,13 @@ export function createSkillTool(skills: SkillInfo[]): Tool<{ name: string }> {
       const skill = skills.find((s) => s.name === input.name) ?? skills.find((s) => s.name.toLowerCase() === input.name.toLowerCase());
       if (!skill) throw new ToolError(`No skill named "${input.name}". Available: ${skills.map((s) => s.name).join(", ")}.`);
       const text = await fs.readFile(skill.file, "utf8");
+      // A custom command (Claude Code's .claude/commands): a prompt to carry out, with $ARGUMENTS in it.
+      if (/[/\\]commands[/\\]/.test(skill.file)) {
+        return {
+          content: `Command "/${skill.name}": carry out these instructions. $ARGUMENTS (or $1, $2…) stands for what the user wrote after the command.\n\n${text}`,
+          summary: "Loaded",
+        };
+      }
       return {
         content: `Skill "${skill.name}" (folder: ${path.dirname(skill.file)}; paths in it are relative to that folder):\n\n${text}`,
         summary: "Loaded",
@@ -90,7 +97,8 @@ export function createTaskTool(agents: AgentDefinition[]): Tool<{ description: s
     description:
       "Run a sub-agent on a self-contained task and get back its final report. It has its own fresh context and the same tools " +
       "(except this one), so use it for broad searches or research that would otherwise fill your context, or for independent " +
-      "pieces of work. Give it a complete brief: it can't see this conversation. Several task calls in one turn run one after another." +
+      "pieces of work. Give it a complete brief: it can't see this conversation. Task calls with a read-only subagent (like explore) " +
+      "run at the same time, so send several in one turn for independent searches; others run one after another." +
       list,
     schema: z.object({
       description: z.string().min(1).describe("Three to five words saying what the sub-agent does, shown to the user."),

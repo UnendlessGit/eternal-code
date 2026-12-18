@@ -3,6 +3,8 @@ import type { EternalApi } from "../shared/api";
 export type AppApi = EternalApi & {
   onCommand?(callback: (command: string) => void): () => void;
   onFocusSession?(callback: (sessionId: string) => void): () => void;
+  onShowProject?(callback: (projectPath: string) => void): () => void;
+  onSessionUnloaded?(callback: (sessionId: string) => void): () => void;
   onAuto?(callback: (project: string, prompt: string) => void): () => void;
 };
 

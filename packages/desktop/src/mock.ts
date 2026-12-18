@@ -2,7 +2,7 @@
  * A stand-in for the app's main process, used only when the window is opened
  * in a plain browser (design review). It plays a scripted session.
  */
-import type { AppState, ApprovalAnswer, ChangesInfo, EternalApi, Goal, SessionEvent, SessionOptions, SessionSummary, SessionView, SkillSource, TodoItem, WireEvent } from "../shared/api";
+import type { HookEntry, McpServerState, AppState, ApprovalAnswer, ChangesInfo, EternalApi, Goal, SessionEvent, SessionOptions, SessionSummary, SessionView, SkillSource, TodoItem, WireEvent } from "../shared/api";
 import { DEFAULT_SETTINGS, NO_FOLDER } from "../shared/api";
 import { applySessionEvent, type TimelineItem } from "../shared/timeline";
 
@@ -64,12 +64,12 @@ export function createMockApi(): EternalApi {
     return () => void set.delete(cb);
   };
   const projects = [
-    { path: "/Users/eternless/Documents/eternal-code", name: "eternal-code", isGit: true },
-    { path: "/Users/eternless/Documents/agent-trainer", name: "agent-trainer", isGit: true },
+    { path: "/Users/you/Documents/eternal-code", name: "eternal-code", isGit: true },
+    { path: "/Users/you/Documents/notes-app", name: "notes-app", isGit: true },
   ];
-  const chatsDir = "/Users/eternless/.eternal/chats";
+  const chatsDir = "/Users/you/.eternal/chats";
   const state: AppState = {
-    version: "0.1.0",
+    version: "0.2.0",
     userName: "Eternless",
     settings: { ...DEFAULT_SETTINGS },
     projects,
@@ -93,6 +93,22 @@ export function createMockApi(): EternalApi {
     ],
     library: { sections: [], order: [], meta: {} },
     chatsDir,
+    sandboxAvailable: true,
+    openai: { key: "none" },
+    serviceKeys: [],
+    scheduledTasks: [
+      {
+        id: "t1",
+        name: "Morning check",
+        prompt: "Run the tests and tell me what fails, with the likely cause.",
+        projectPath: "/Users/you/Documents/eternal-code",
+        schedule: { kind: "weekdays", time: "09:00" },
+        mode: "auto-edit",
+        enabled: true,
+        createdAt: "2026-12-01T09:00:00.000Z",
+        lastRun: new Date(Date.now() - 3_600_000).toISOString(),
+      },
+    ],
     localServers: [
       { server: "ollama", name: "Ollama", url: "http://127.0.0.1:11434", running: true, models: 1 },
       { server: "lmstudio", name: "LM Studio", url: "http://127.0.0.1:1234", running: false, models: 0 },
@@ -113,7 +129,8 @@ export function createMockApi(): EternalApi {
   const summaries = (key: string) =>
     (lists[key] ?? []).map((s) => {
       const meta = state.library.meta[s.id] ?? {};
-      return { ...s, ...meta, title: meta.title ?? sessions.get(s.id)?.title ?? s.title };
+      const { worktree, ...rest } = meta;
+      return { ...s, ...rest, ...(worktree ? { worktree: true } : {}), title: meta.title ?? sessions.get(s.id)?.title ?? s.title };
     });
   const sessionsChanged = (key: string) => {
     const list = summaries(key);
@@ -127,7 +144,7 @@ export function createMockApi(): EternalApi {
   const pending = new Map<string, (a: ApprovalAnswer) => void>();
   const questions = new Map<string, (answer: string) => void>();
   const stopped = new Set<string>();
-  let changes: ChangesInfo = { isGit: true, branch: "main", files: [] };
+  let changes: ChangesInfo = { isGit: true, branch: "main", files: [{ path: "src/cart.js", status: "modified", added: 3, removed: 1 }], ahead: 2, upstream: "origin/main", remote: "origin" };
 
   const emit = (id: string, event: SessionEvent) => {
     const s = sessions.get(id);
@@ -167,7 +184,14 @@ export function createMockApi(): EternalApi {
     noFolder: projectPath.startsWith(chatsDir),
     startedAt: Date.now(),
     goal: null,
+    shells: [],
+    hooks: 2,
+    sandbox: { network: false },
+    runChanges: {},
+    cwd: projectPath,
+    ...(trusted || projectPath.startsWith(chatsDir) ? {} : { untrusted: { allow: ["bash(npm run *)", "bash(make:*)"], hooks: 1 } }),
   });
+  let trusted = false;
   let messageCounter = 100;
   const todo = (id: string, callId: string, items: TodoItem[]) => {
     agent(id, { type: "tool_call", id: callId, name: "todo_write", input: { items }, title: "Task list" });
@@ -347,6 +371,20 @@ export function createMockApi(): EternalApi {
     return { ...view(id, s.projectPath, s.title, items), costUsd: 0.011, contextTokens: 12800, usage: { inputTokens: 1800, outputTokens: 300, cacheReadTokens: 9000, cacheWriteTokens: 2000 } };
   };
 
+  const mcpServers: McpServerState[] = [
+    { name: "github", scope: "user", transport: "http", status: "connected", target: "https://api.githubcopilot.com/mcp/", tools: [
+      { name: "search_issues", description: "Search issues and pull requests.", readOnly: true },
+      { name: "get_pull_request", description: "Get a pull request's details.", readOnly: true },
+      { name: "create_issue", description: "Open a new issue.", readOnly: false },
+      { name: "add_comment", description: "Comment on an issue or pull request.", readOnly: false },
+    ] },
+    { name: "playwright", scope: "user", transport: "stdio", status: "failed", error: "spawn npx ENOENT", target: "npx @playwright/mcp@latest", tools: [] },
+    { name: "postgres", scope: "project", transport: "stdio", status: "needs-approval", target: "npx -y @modelcontextprotocol/server-postgres postgresql://localhost/shop", tools: [] },
+  ];
+  const hooks: HookEntry[] = [
+    { event: "PostToolUse", matcher: "Edit|Write", command: "jq -r '.tool_input.file_path' | xargs npx prettier --write", scope: "user", file: "~/.eternal/settings.json" },
+    { event: "Stop", command: "npm test --silent >/dev/null 2>&1 || { echo 'Tests are failing. Fix them before you finish.' >&2; exit 2; }", scope: "project", file: ".eternal/settings.json" },
+  ];
   let termCounter = 0;
   let sectionCounter = 0;
   return {
@@ -354,10 +392,12 @@ export function createMockApi(): EternalApi {
     onState: (cb) => sub(listeners.state, cb),
     updateSettings: async (patch) => {
       state.settings = { ...state.settings, ...patch };
+      broadcast();
       return state.settings;
     },
     setApiKey: async () => structuredClone(state),
     testConnection: async () => ({ ok: true, message: "Connected to Anthropic." }),
+    killShell: async () => {},
     refreshLocalModels: async () => {
       await sleep(300);
     },
@@ -431,6 +471,13 @@ export function createMockApi(): EternalApi {
       s.undoable = s.undoable.filter((r) => r !== runIndex);
       changes = { isGit: true, branch: "main", files: [] };
       return { ok: true, restored: ["src/cart.js", "test/empty.test.js"] };
+    },
+    runDiff: async () => "--- a/package.json\n+++ b/package.json\n@@ -3,3 +3,4 @@\n   \"scripts\": {\n-    \"test\": \"node --test\"\n+    \"test\": \"node --test\",\n+    \"lint\": \"eslint .\"\n   }",
+    rewind: async (id, messageIndex, what) => {
+      const s = sessions.get(id)!;
+      const user = s.items.find((i) => i.kind === "user" && i.messageIndex === messageIndex);
+      if (what !== "code") emit(id, { type: "rewound", messageIndex });
+      return { ok: true, restored: what === "conversation" ? [] : ["src/cart.js"], ...(what !== "code" && user?.kind === "user" ? { text: user.text } : {}) };
     },
     compact: async (id) => {
       await sleep(900);
@@ -546,6 +593,10 @@ export function createMockApi(): EternalApi {
     fileDiff: async () => `diff --git a/src/cart.js b/src/cart.js\n--- a/src/cart.js\n+++ b/src/cart.js\n${PATCH}`,
     discardFile: async () => ({ ok: true }),
     commit: async () => ({ ok: true, message: "[main 8f3c2a1] Fix cart total" }),
+    suggestCommitMessage: async () => (await sleep(700), { ok: true, message: "Fix the cart total when it's empty\n\nAn empty cart summed to NaN because reduce had no start value." }),
+    push: async () => (await sleep(600), { ok: true, message: "Pushed to origin/main" }),
+    worktreeAction: async (_id, action) => ({ ok: true, message: action === "merge" ? "Merged 2 commits into main" : "Removed the worktree and its merged branch" }),
+    openPullRequest: async () => ({ ok: true, message: "Opened the pull request form in your browser" }),
     terminalStart: async () => {
       const id = `term-${++termCounter}`;
       setTimeout(() => {
@@ -563,6 +614,105 @@ export function createMockApi(): EternalApi {
     onTerminalExit: (cb) => sub(listeners.termExit, cb),
     openExternal: (url) => window.open(url, "_blank"),
     revealInFinder: () => {},
+    mcpServers: async () => structuredClone(mcpServers),
+    mcpAction: async (_p, action) => {
+      const i = mcpServers.findIndex((m) => m.name === ("name" in action ? action.name : ""));
+      const server = mcpServers[i];
+      if (action.type === "add") {
+        const http = !!action.config.url;
+        mcpServers.push({ name: action.name, scope: "user", transport: http ? "http" : "stdio", status: "connected", target: http ? action.config.url! : [action.config.command, ...(action.config.args ?? [])].join(" "), tools: [{ name: "example", description: "An example tool.", readOnly: true }] });
+      } else if (action.type === "remove" && i >= 0) mcpServers.splice(i, 1);
+      else if (action.type === "enable" && server) server.status = action.on ? "connected" : "disabled";
+      else if (action.type === "approve" && server) server.status = "connected";
+      else if (action.type === "reconnect" && server) server.status = "connected";
+      else if (action.type === "import") {
+        for (const name of ["linear", "sentry"]) mcpServers.push({ name, scope: "user", transport: "http", status: "connected", target: `https://mcp.${name}.app/mcp`, tools: [{ name: "search", description: "Search.", readOnly: true }] });
+      }
+      return structuredClone(mcpServers);
+    },
+    mcpConfigFile: async () => "~/.eternal/mcp.json",
+    sideQuestion: async (_id, question) => (await sleep(900), { ok: true, text: `About "${question}": the provider code lives in \`packages/core/src/providers\`. The OpenAI one isn't written yet.` }),
+    getMemory: async () => ({ user: "- Prefers short answers\n- Uses pnpm", project: "- Tests need Postgres running (docker compose up db)", limits: { user: 2400, project: 3200 } }),
+    setMemory: async () => ({ ok: true }),
+    searchSessions: async (query) =>
+      (await sleep(150),
+      Object.values(lists)
+        .flat()
+        .filter((s) => /provider|desktop|turing/i.test(query + s.title))
+        .slice(0, 3)
+        .map((s) => ({ id: s.id, projectPath: s.projectPath, snippet: `…we talked about ${query} here…`, role: "assistant" as const, updatedAt: s.updatedAt }))),
+    chatgptSignIn: async () => {
+      await sleep(1200);
+      state.chatgpt = { email: "you@example.com", plan: true };
+      state.models = [
+        ...state.models.filter((m) => !m.id.startsWith("chatgpt/")),
+        { id: "chatgpt/gpt-6.2-sol", name: "GPT-6.2 Sol", provider: "ChatGPT plan", note: "Uses your ChatGPT plan", efforts: [{ value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" }], defaultEffort: "medium" },
+      ];
+      broadcast();
+      return { ok: true, message: "Signed in as you@example.com", first: true };
+    },
+    chatgptSignOut: async () => {
+      delete state.chatgpt;
+      state.models = state.models.filter((m) => !m.id.startsWith("chatgpt/"));
+      broadcast();
+      return { ok: true, message: "Signed out of ChatGPT" };
+    },
+    setServiceKey: async (id, key) => {
+      state.serviceKeys = key ? [...new Set([...state.serviceKeys, id])] : state.serviceKeys.filter((k) => k !== id);
+      broadcast();
+      return structuredClone(state);
+    },
+    serviceModels: async () => (await sleep(400), { ok: true, models: ["anthropic/claude-opus-5-5", "google/gemini-3-pro", "openai/gpt-6.2", "deepseek/deepseek-v4", "qwen/qwen3-coder", "x-ai/grok-5"].map((id) => ({ id, name: id })) }),
+    setOpenAIKey: async (key) => {
+      state.openai = { key: key ? "saved" : "none" };
+      broadcast();
+      return structuredClone(state);
+    },
+    trustProject: async () => {
+      trusted = true;
+      for (const id of sessions.keys()) emit(id, { type: "settings", hooks: 3 });
+    },
+    projectTrust: async () => (trusted ? { trusted: true } : { trusted: false, untrusted: { allow: ["bash(npm run *)", "bash(make:*)"], hooks: 1 } }),
+    listHooks: async () => structuredClone(hooks),
+    saveHook: async (_p, scope, hook, remove) => {
+      const i = hooks.findIndex((h) => h.event === hook.event && h.command === hook.command && (h.matcher ?? "") === (hook.matcher ?? ""));
+      if (remove) hooks.splice(i, 1);
+      else hooks.push({ ...hook, scope, file: scope === "user" ? "~/.eternal/settings.json" : ".eternal/settings.local.json" });
+      return structuredClone(hooks);
+    },
+    settingsFile: async () => "~/.eternal/settings.json",
+    mcpImportable: async () => (mcpServers.some((m) => m.name === "linear") ? [] : [{ from: "Claude Code", names: ["linear", "sentry"] }]),
+    mcpPrompts: async () => [{ command: "mcp__github__review_pr", description: "Review a pull request", arguments: [{ name: "pr", required: true }] }],
+    expandMcpPrompt: async (_p, command, args) => ({ ok: true, text: `(${command}) Review pull request ${args}.` }),
+    contextBreakdown: async () => ({
+      parts: [
+        { kind: "system", label: "System prompt", tokens: 4200 },
+        { kind: "tools", label: "Tools", tokens: 6100 },
+        { kind: "mcp", label: "MCP servers", tokens: 2300 },
+        { kind: "instructions", label: "Project instructions", tokens: 900 },
+        { kind: "memory", label: "Memory", tokens: 120 },
+        { kind: "messages", label: "Messages", tokens: 18400 },
+      ],
+      total: 32020,
+      measured: true,
+    }),
+    editors: async () => [{ id: "cursor", name: "Cursor" }, { id: "vscode", name: "VS Code" }],
+    openFileRef: async () => true,
+    openFolderIn: async () => true,
+    getProjectRules: async () => ["bash(npm test:*)", "browser(localhost)"],
+    setProjectRules: async () => undefined,
+    saveScheduledTask: async (task) => {
+      const list = state.scheduledTasks.filter((t) => t.id !== task.id);
+      state.scheduledTasks = [...list, task].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      broadcast();
+    },
+    deleteScheduledTask: async (id) => {
+      state.scheduledTasks = state.scheduledTasks.filter((t) => t.id !== id);
+      broadcast();
+    },
+    runScheduledTask: async () => null,
+    onMcp: () => () => undefined,
+    onBrowserShow: () => () => undefined,
     findFiles: async (_p, q) => ["src/cart.js", "test/cart.test.js", "package.json", "README.md", "src/index.ts"].filter((f) => f.includes(q)),
   };
 }

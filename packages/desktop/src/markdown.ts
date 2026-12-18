@@ -32,6 +32,18 @@ const marked = new Marked({
   gfm: true,
   breaks: false,
   renderer: {
+    // Raw HTML in an answer is shown as written (a model talking about <div> or a tag of ours), never rendered.
+    html({ text }) {
+      return escape(text);
+    },
+    // The text arrives as written: escape it, or `Array<string>` and `a < b` would turn into markup and vanish.
+    codespan({ text }) {
+      const ref = fileRef(text);
+      return ref
+        ? `<code class="file-ref" data-file="${escape(ref.file)}"${ref.line ? ` data-line="${ref.line}"` : ""} title="Open ${escape(ref.file)}">${escape(text)}</code>`
+        : // Short code (a flag, a name) never breaks across lines; long code wraps with its chip on each line.
+          `<code${text.length <= 32 ? ' class="nb"' : ""}>${escape(text)}</code>`;
+    },
     code({ text, lang }) {
       const language = (lang ?? "").trim().split(/\s+/)[0] ?? "";
       let body: string;
@@ -49,13 +61,18 @@ const marked = new Marked({
   },
 });
 
+/** Markdown to HTML before sanitizing (exported for tests). */
+export function markdownToHtml(text: string): string {
+  return marked.parse(text, { async: false }) as string;
+}
+
 const cache = new Map<string, string>();
 
 /** Markdown to safe HTML. Results are cached by text, which streaming re-renders often. */
 export function renderMarkdown(text: string): string {
   const hit = cache.get(text);
   if (hit !== undefined) return hit;
-  const html = DOMPurify.sanitize(marked.parse(text, { async: false }) as string, { ADD_ATTR: ["data-copy", "target"] });
+  const html = DOMPurify.sanitize(markdownToHtml(text), { ADD_ATTR: ["data-copy", "target"] });
   if (cache.size > 400) cache.clear();
   cache.set(text, html);
   return html;
@@ -77,4 +94,23 @@ export function languageOf(path: string): string {
     xml: "xml", svg: "xml", md: "markdown", yml: "yaml", yaml: "yaml", sh: "bash", zsh: "bash",
   };
   return map[ext] ?? "";
+}
+
+/** Extensions of files worth opening from an answer; "items.length" or "process.env" aren't files. */
+const FILE_EXTENSIONS = new Set(
+  ("js jsx ts tsx mjs cjs mts cts json jsonc md mdx txt py rb go rs java kt kts swift m mm c h cc cpp hpp cs php html htm css scss " +
+    "sass less vue svelte astro yml yaml toml ini cfg conf sh bash zsh fish sql graphql gql proto xml plist gradle lua dart ex exs " +
+    "erl hs ml scala clj r jl zig nim sol tf hcl dockerfile lock csv tsv svg ipynb").split(" "),
+);
+
+/** "src/app.ts", "todo.js:5" or "todo.js:5-8", from a code span's text as written. */
+export function fileRef(text: string): { file: string; line?: number } | null {
+  const match = /^((?:~\/|\.{1,2}\/|\/)?(?:[\w@.+-]+\/)*([\w@+-][\w@.+-]*))(?::(\d+)(?:[-:]\d+)?)?$/.exec(text.trim());
+  if (!match || text.length > 200) return null;
+  const name = match[2]!;
+  const dot = name.lastIndexOf(".");
+  const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+  const known = FILE_EXTENSIONS.has(ext) || /^(Makefile|Dockerfile|\.env(\.[\w-]+)?|\.gitignore|AGENTS\.md|CLAUDE\.md)$/.test(name);
+  if (!known) return null;
+  return { file: match[1]!, ...(match[3] ? { line: Number(match[3]) } : {}) };
 }

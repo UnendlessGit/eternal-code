@@ -329,7 +329,7 @@ export function extractTextToolCalls(text: string): { text: string; calls: Array
 }
 
 /** Splits `<think>…</think>` out of streamed text, for servers that leave reasoning inline. */
-class ThinkSplitter {
+export class ThinkSplitter {
   #inThink = false;
   #pending = "";
   #started = false;
@@ -396,7 +396,7 @@ async function httpError(server: LocalServer, response: Response, model: string)
 }
 
 /** Streams the lines of a response body. */
-async function* lines(response: Response): AsyncGenerator<string> {
+export async function* lines(response: Response): AsyncGenerator<string> {
   const reader = response.body!.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -418,9 +418,9 @@ const estimate = (request: ModelRequest) =>
   Math.round((request.system.length + JSON.stringify(request.messages).length + JSON.stringify(request.tools).length) / 3.6);
 
 let callCounter = 0;
-const callId = () => `call_${Date.now().toString(36)}_${(callCounter++).toString(36)}`;
+export const callId = () => `call_${Date.now().toString(36)}_${(callCounter++).toString(36)}`;
 
-function finishMessage(
+export function finishMessage(
   model: string,
   text: string,
   thinking: string,
@@ -453,8 +453,20 @@ function toolNames(messages: Message[]): Map<string, string> {
   return names;
 }
 
-const resultText = (content: string | Array<{ type: string; text?: string }>) =>
-  typeof content === "string" ? content : content.map((c) => (c.type === "text" ? (c.text ?? "") : "[image]")).join("\n");
+const resultText = (content: string | Array<{ type: string; text?: string; name?: string }>, media = false) =>
+  typeof content === "string"
+    ? content
+    : content
+        .map((c) =>
+          c.type === "text"
+            ? (c.text ?? "")
+            : c.type === "document"
+              ? `[PDF ${c.name ?? ""}: this model can't read PDFs here]`
+              : media
+                ? "[image attached below]"
+                : "[image: this model can't see images here]",
+        )
+        .join("\n");
 
 // ---------- Ollama ----------
 
@@ -581,11 +593,11 @@ export class OllamaProvider implements ModelProvider {
   }
 }
 
-function toFunctionTool(spec: ToolSpec) {
+export function toFunctionTool(spec: ToolSpec) {
   return { type: "function", function: { name: spec.name, description: spec.description, parameters: spec.inputSchema } };
 }
 
-function safeJson(text: string): unknown {
+export function safeJson(text: string): unknown {
   try {
     return JSON.parse(text);
   } catch {
@@ -773,24 +785,45 @@ function chatEffort(value: string | boolean): string {
   return value;
 }
 
-function toChatMessages(system: string, messages: Message[]) {
+/**
+ * `media`: images from tool results go to the model in a user message after them (for services that take images).
+ * `native`: the service's own name, so what it attached to its tool calls (Gemini's thought signatures) goes back to it.
+ */
+export function toChatMessages(system: string, messages: Message[], options: { media?: boolean; native?: string } = {}) {
   const out: Array<Record<string, unknown>> = [{ role: "system", content: system }];
   for (const m of messages) {
     if (m.role === "user") {
       const parts: Array<Record<string, unknown>> = [];
+      const media: Array<Record<string, unknown>> = [];
       for (const part of m.content) {
-        if (part.type === "tool_result") out.push({ role: "tool", tool_call_id: part.toolCallId, content: (part.isError ? "Error: " : "") + resultText(part.content) });
-        else if (part.type === "text") parts.push({ type: "text", text: part.text });
+        if (part.type === "tool_result") {
+          out.push({ role: "tool", tool_call_id: part.toolCallId, content: (part.isError ? "Error: " : "") + resultText(part.content, options.media) });
+          if (options.media && typeof part.content !== "string") {
+            for (const c of part.content) if (c.type === "image") media.push({ type: "image_url", image_url: { url: `data:${c.mediaType};base64,${c.data}` } });
+          }
+        } else if (part.type === "text") parts.push({ type: "text", text: part.text });
         else parts.push({ type: "image_url", image_url: { url: `data:${part.mediaType};base64,${part.data}` } });
       }
+      if (media.length) out.push({ role: "user", content: [{ type: "text", text: "Images from the tool results above:" }, ...media] });
       if (parts.length) out.push({ role: "user", content: parts.every((p) => p.type === "text") ? parts.map((p) => p.text).join("\n\n") : parts });
     } else {
       const text = m.content.filter((p) => p.type === "text").map((p) => (p as { text: string }).text).join("");
       const calls = m.content.filter((p) => p.type === "tool_call") as Array<{ id: string; name: string; input: unknown }>;
+      const extras =
+        options.native && m.native?.provider === options.native ? ((m.native.content[0] as { toolCallExtras?: Record<string, unknown> } | undefined)?.toolCallExtras ?? {}) : {};
       out.push({
         role: "assistant",
         content: text || null,
-        ...(calls.length ? { tool_calls: calls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: JSON.stringify(c.input ?? {}) } })) } : {}),
+        ...(calls.length
+          ? {
+              tool_calls: calls.map((c) => ({
+                id: c.id,
+                type: "function",
+                function: { name: c.name, arguments: JSON.stringify(c.input ?? {}) },
+                ...(extras[c.id] !== undefined ? { extra_content: extras[c.id] } : {}),
+              })),
+            }
+          : {}),
       });
     }
   }

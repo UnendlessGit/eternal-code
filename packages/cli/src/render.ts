@@ -106,6 +106,12 @@ export class Renderer {
         this.#spin("Thinking");
         return;
       }
+      case "attached":
+        this.spinner.stop();
+        this.#separate("status");
+        this.#statusLine(s.dim(`  ⎿ Attached ${event.names.map(stripControl).join(", ")}`));
+        this.#spin("Thinking");
+        return;
       case "notice":
         this.spinner.stop();
         this.#separate("status");
@@ -186,6 +192,11 @@ export class Renderer {
     }
     if (display.type === "answer") {
       this.#statusLine(s.dim(`    → ${stripControl(display.answer)}`));
+      return;
+    }
+    // Pictures stay in the app; the terminal says there was one.
+    if (display.type === "image") {
+      this.#statusLine(s.dim("    (image)"));
       return;
     }
     const max = this.#o.maxDiffLines ?? 40;

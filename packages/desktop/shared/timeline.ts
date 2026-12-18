@@ -11,8 +11,10 @@ export interface Approval {
   title: string;
   key: string;
   outsideWorkspace: boolean;
+  outsideSandbox?: boolean;
   suggestedRule: string;
   preview?: ToolDisplay;
+  input?: string;
   state: "waiting" | "allowed" | "denied";
 }
 
@@ -24,7 +26,7 @@ export interface PendingQuestion extends QuestionRequest {
 export type ToolStatus = "writing" | "waiting" | "running" | "done" | "error";
 
 export type TimelineItem =
-  | { kind: "user"; id: string; text: string; images: number; messageIndex: number; at: number }
+  | { kind: "user"; id: string; text: string; images: number; messageIndex: number; at: number; steered?: boolean; summarized?: boolean; attached?: string[] }
   | { kind: "thinking"; id: string; text: string; done: boolean; startedAt: number; durationMs?: number }
   | { kind: "text"; id: string; text: string; done: boolean }
   | {
@@ -80,8 +82,18 @@ function clip(text: string): string {
 }
 
 /** Applies one engine event. */
+/** Notes the app adds for the agent (a folder's instructions, the steering note) aren't output to show. */
+export const withoutNotes = (text: string) => text.replace(/\n*<eternal-note kind="[^"]*">[\s\S]*?<\/eternal-note>/g, "");
+
+/** After a summary the earlier messages are gone from the conversation: nothing to rewind, retry or fork there. */
+function summarized(items: TimelineItem[]): TimelineItem[] {
+  return items.map((item) => (item.kind === "user" && !item.summarized ? { ...item, summarized: true } : item));
+}
+
 export function applyAgentEvent(items: TimelineItem[], event: WireEvent, now = Date.now()): TimelineItem[] {
   switch (event.type) {
+    case "compacted":
+      return summarized(items);
     case "turn_start":
       return settle(items, now);
     case "thinking_delta": {
@@ -117,15 +129,24 @@ export function applyAgentEvent(items: TimelineItem[], event: WireEvent, now = D
         ...tool,
         title: tool.title || event.title,
         status: event.isError ? "error" : "done",
-        output: clip(event.content),
+        output: clip(withoutNotes(event.content)),
         ...(event.summary ? { summary: event.summary } : {}),
         ...(event.display ? { display: event.display } : {}),
         durationMs: event.durationMs,
       }));
     case "notice":
       return [...settle(items, now), { kind: "notice", id: nextId("notice"), text: event.message }];
-    case "retry":
-      return [...items, { kind: "notice", id: nextId("retry"), text: `Retrying: ${event.reason}` }];
+    case "retry": {
+      // The failed attempt's half-written text goes; the retry writes it again.
+      let end = items.length;
+      while (end > 0) {
+        const last = items[end - 1]!;
+        if ((last.kind === "text" || last.kind === "thinking") && !last.done) end--;
+        else if (last.kind === "tool" && last.status === "writing") end--;
+        else break;
+      }
+      return [...items.slice(0, end), { kind: "notice", id: nextId("retry"), text: `Retrying: ${event.reason}` }];
+    }
     case "error":
       return [...settle(items, now), { kind: "error", id: nextId("error"), text: event.error.message, errorKind: event.error.kind }];
     case "done": {
@@ -139,6 +160,18 @@ export function applyAgentEvent(items: TimelineItem[], event: WireEvent, now = D
     }
     case "usage":
       return items;
+    case "attached": {
+      // On the latest message from the user.
+      for (let i = items.length - 1; i >= 0; i--) {
+        const item = items[i]!;
+        if (item.kind !== "user") continue;
+        return [...items.slice(0, i), { ...item, attached: [...(item.attached ?? []), ...event.names] }, ...items.slice(i + 1)];
+      }
+      return items;
+    }
+    default:
+      // Events the timeline doesn't draw leave it as it is.
+      return items;
   }
 }
 
@@ -148,14 +181,14 @@ export function applySessionEvent(items: TimelineItem[], event: SessionEvent, no
     case "agent":
       return applyAgentEvent(items, event.event, now);
     case "user":
-      return [...settle(items, now), { kind: "user", id: event.id, text: event.text, images: event.images, messageIndex: event.messageIndex, at: event.at }];
+      return [...settle(items, now), { kind: "user", id: event.id, text: event.text, images: event.images, messageIndex: event.messageIndex, at: event.at, ...(event.steered ? { steered: true } : {}) }];
     case "rewound": {
       // Drop the user message at that index and everything after it.
       const index = items.findIndex((item) => item.kind === "user" && item.messageIndex >= event.messageIndex);
       return index < 0 ? items : items.slice(0, index);
     }
     case "compacted":
-      return [...items, { kind: "notice", id: nextId("compact"), text: "Earlier conversation was summarized to free up context." }];
+      return [...summarized(items), { kind: "notice", id: nextId("compact"), text: "Earlier conversation was summarized to free up context." }];
     case "goal":
       return event.note ? [...settle(items, now), { kind: "notice", id: nextId("goal"), text: event.note }] : items;
     case "question": {
@@ -182,6 +215,8 @@ export function applySessionEvent(items: TimelineItem[], event: SessionEvent, no
         title: request.title,
         key: request.key,
         outsideWorkspace: request.outsideWorkspace,
+        ...(request.outsideSandbox ? { outsideSandbox: true } : {}),
+        ...(request.input ? { input: request.input } : {}),
         suggestedRule: request.suggestedRule,
         ...(request.preview ? { preview: request.preview } : {}),
         state: "waiting",

@@ -3,22 +3,43 @@ import { useEffect, useState } from "react";
 import { NO_FOLDER, type SkillSummary } from "../shared/api";
 import { api } from "./api";
 
-/** Built-in commands. "token" ones stay in the message as blue text; "action" ones run as soon as they're picked. */
-export const COMMANDS: Array<{ name: string; desc: string; kind: "token" | "action" }> = [
+export { splitSlash } from "./highlight";
+
+/** Built-in commands. "token" ones stay in the message as blue text; "action" ones run as soon as they're picked.
+ * `session` ones act on a conversation, so they're offered only in one. */
+export const COMMANDS: Array<{ name: string; desc: string; kind: "token" | "action"; session?: true }> = [
   { name: "goal", desc: "Set a goal to keep working toward", kind: "token" },
   { name: "plan", desc: "Plan first, then ask before changing anything", kind: "token" },
+  { name: "btw", desc: "Ask a side question that stays out of the conversation", kind: "token" },
   { name: "model", desc: "Switch model", kind: "token" },
   { name: "effort", desc: "Set effort", kind: "token" },
   { name: "mode", desc: "Set permissions", kind: "token" },
-  { name: "compact", desc: "Summarize the conversation", kind: "action" },
+  { name: "init", desc: "Write an AGENTS.md that explains this project to agents", kind: "action" },
+  { name: "review", desc: "Review the uncommitted changes for bugs", kind: "action" },
+  { name: "compact", desc: "Summarize the conversation (add words after it to say what to keep)", kind: "action", session: true },
   { name: "clear", desc: "Start a new session", kind: "action" },
-  { name: "fork", desc: "Fork this session", kind: "action" },
+  { name: "fork", desc: "Fork this session", kind: "action", session: true },
+  { name: "export", desc: "Save the conversation as Markdown", kind: "action", session: true },
   { name: "changes", desc: "Show changed files", kind: "action" },
   { name: "terminal", desc: "Open the terminal", kind: "action" },
   { name: "skills", desc: "Skills", kind: "action" },
   { name: "subagents", desc: "Subagents", kind: "action" },
   { name: "settings", desc: "Open settings", kind: "action" },
 ];
+
+/** What /init asks for: Claude Code's /init and Codex's, in one. */
+export const INIT_PROMPT =
+  "Look through this project and write an AGENTS.md at its root for coding agents that work here later. Cover how to install, build, " +
+  "test and run it (the exact commands); how the code is laid out and what the main pieces do; conventions to follow; and anything " +
+  "surprising or easy to get wrong. Only include what isn't obvious from reading the code, and keep it under 150 lines. If an " +
+  "AGENTS.md or CLAUDE.md already exists, improve it instead of starting over.";
+
+/** What /review asks for, after Codex's review rubric. */
+export const REVIEW_PROMPT =
+  "Review the uncommitted changes in this project (git diff HEAD, plus new files) like a careful senior engineer. Report only real " +
+  "problems this change introduces that its author would want to fix: bugs, broken edge cases, security holes, missing error " +
+  "handling. Skip style nitpicks. For each finding give a priority ([P0] must fix … [P3] minor), the file and line, what's wrong and " +
+  "why, briefly. Most serious first. If you find nothing worth fixing, say so plainly. Don't change any files.";
 
 const cache = new Map<string, Promise<SkillSummary[]>>();
 
@@ -48,18 +69,3 @@ export function slashNames(skills: SkillSummary[]): Set<string> {
   return new Set([...COMMANDS.map((c) => c.name), ...skills.map((s) => s.name.toLowerCase())]);
 }
 
-/** Splits text into plain runs and /command tokens, so the tokens can be drawn in blue. */
-export function splitSlash(text: string, names: Set<string>): Array<{ text: string; slash: boolean }> {
-  const out: Array<{ text: string; slash: boolean }> = [];
-  const re = /(^|\s)(\/[A-Za-z][\w-]*)(?=\s|$)/g;
-  let last = 0;
-  for (let m = re.exec(text); m; m = re.exec(text)) {
-    if (!names.has(m[2]!.slice(1).toLowerCase())) continue;
-    const start = m.index + m[1]!.length;
-    if (start > last) out.push({ text: text.slice(last, start), slash: false });
-    out.push({ text: m[2]!, slash: true });
-    last = start + m[2]!.length;
-  }
-  if (last < text.length) out.push({ text: text.slice(last), slash: false });
-  return out;
-}

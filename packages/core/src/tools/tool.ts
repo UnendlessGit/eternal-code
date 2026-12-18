@@ -1,5 +1,7 @@
+import type { SandboxSettings } from "../sandbox/sandbox";
+import type { BackgroundShells } from "./shells";
 import { z } from "zod";
-import type { ImagePart, TextPart, ToolSpec } from "../types";
+import type { DocumentPart, ImagePart, TextPart, ToolSpec } from "../types";
 import type { FileTracker } from "./file-tracker";
 
 /** What a tool call needs permission for. */
@@ -35,6 +37,10 @@ export interface ToolContext {
   spawn?(task: { prompt: string; agent?: string; description: string }): Promise<string>;
   /** The id of the tool call being run. */
   toolCallId?: string;
+  /** Commands running in the background (bash run_in_background). Absent where they aren't allowed. */
+  shells?: BackgroundShells;
+  /** Commands run in the sandbox (macOS) unless the call asks to leave it. */
+  sandbox?: Pick<SandboxSettings, "network">;
   /** Reports on the session's goal. Absent when no goal can be set. */
   goal?(update: GoalUpdate): string;
   /** Changes the session's permission mode (used when a plan is approved). */
@@ -48,11 +54,12 @@ export type ToolDisplay =
   | { type: "diff"; path: string; patch: string; added: number; removed: number; created?: boolean }
   | { type: "text"; text: string }
   | { type: "todo"; items: Array<{ content: string; status: TodoStatus }> }
-  | { type: "answer"; question: string; answer: string };
+  | { type: "answer"; question: string; answer: string }
+  | { type: "image"; mediaType: string; data: string };
 
 export interface ToolOutput {
   /** What the model sees. */
-  content: string | Array<TextPart | ImagePart>;
+  content: string | Array<TextPart | ImagePart | DocumentPart>;
   isError?: boolean;
   /** A one-line summary for user interfaces, such as "Read 120 lines". */
   summary?: string;
@@ -63,6 +70,8 @@ export interface Tool<Input = unknown> {
   readonly name: string;
   readonly description: string;
   readonly schema: z.ZodType<Input>;
+  /** The JSON Schema the model sees, when it doesn't come from the zod schema (MCP tools). */
+  readonly inputSchema?: Record<string, unknown>;
   readonly kind: PermissionKind;
   /** A short human-readable title for this call, such as "Edit src/app.ts". */
   title(input: Input, cwd: string): string;
@@ -70,6 +79,8 @@ export interface Tool<Input = unknown> {
   permissionKey?(input: Input, cwd: string): string;
   /** Absolute paths this call touches, used to spot work outside the workspace. */
   paths?(input: Input, cwd: string): string[];
+  /** True when this call only looks (like reading a local page): it needn't ask, though deny rules and modes still apply. */
+  safe?(input: Input, cwd: string): boolean;
   /** What the call would change, shown when asking for approval (for example a diff). */
   preview?(input: Input, cwd: string): Promise<ToolDisplay | undefined>;
   run(input: Input, context: ToolContext): Promise<ToolOutput>;
@@ -83,6 +94,7 @@ export interface ToolDefinition<S extends z.ZodType> {
   title(input: z.output<S>, cwd: string): string;
   permissionKey?(input: z.output<S>, cwd: string): string;
   paths?(input: z.output<S>, cwd: string): string[];
+  safe?(input: z.output<S>, cwd: string): boolean;
   preview?(input: z.output<S>, cwd: string): Promise<ToolDisplay | undefined>;
   run(input: z.output<S>, context: ToolContext): Promise<ToolOutput>;
 }
@@ -93,6 +105,7 @@ export function defineTool<S extends z.ZodType>(definition: ToolDefinition<S>): 
 
 /** The tool as the model sees it, with its input schema converted to JSON Schema. */
 export function toolSpec(tool: Tool<any>): ToolSpec {
+  if (tool.inputSchema) return { name: tool.name, description: tool.description, inputSchema: tool.inputSchema };
   const schema = z.toJSONSchema(tool.schema, { io: "input" }) as Record<string, unknown>;
   delete schema.$schema;
   return { name: tool.name, description: tool.description, inputSchema: schema };

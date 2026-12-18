@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
+import { personalProjectSettings,
   buildSystemPrompt,
   createAgent,
   listSessions,
@@ -30,7 +30,7 @@ describe("settings", () => {
     await fs.writeFile(path.join(home, "settings.json"), JSON.stringify({ model: "sonnet", effort: "low", permissions: { allow: ["bash(ls)"] } }));
     await fs.writeFile(path.join(cwd, ".eternal/settings.json"), JSON.stringify({ effort: "max", permissions: { deny: ["bash(rm *)"] } }));
     await fs.writeFile(path.join(cwd, ".eternal/settings.local.json"), JSON.stringify({ permissionMode: "auto-edit", permissions: { allow: ["edit"] } }));
-    const { settings, warnings, sources } = await loadSettings(cwd);
+    const { settings, warnings, sources } = await loadSettings(cwd, { trusted: true });
     expect(warnings).toEqual([]);
     expect(sources).toHaveLength(3);
     expect(settings).toMatchObject({ model: "sonnet", effort: "max", permissionMode: "auto-edit" });
@@ -48,13 +48,16 @@ describe("settings", () => {
     expect(settings.effort).toBeUndefined();
   });
 
-  it("saves remembered rules to the local project settings", async () => {
+  it("saves remembered rules to your settings for the project, outside the repository, and applies them untrusted", async () => {
     const cwd = await tempDir();
     await saveProjectAllowRule(cwd, "bash(make)");
     await saveProjectAllowRule(cwd, "bash(make)");
     await saveProjectAllowRule(cwd, "edit");
-    const saved = JSON.parse(await fs.readFile(path.join(cwd, ".eternal/settings.local.json"), "utf8"));
+    const file = personalProjectSettings(cwd);
+    expect(file.startsWith(home)).toBe(true);
+    const saved = JSON.parse(await fs.readFile(file, "utf8"));
     expect(saved).toEqual({ permissions: { allow: ["bash(make)", "edit"] } });
+    expect((await loadSettings(cwd)).settings.permissions?.allow).toEqual(["bash(make)", "edit"]);
   });
 });
 
@@ -122,5 +125,21 @@ describe("sessions", () => {
     const cwd = await tempDir();
     const session = Session.create(cwd);
     await expect(fs.stat(session.file)).rejects.toThrow();
+  });
+});
+
+describe("searching sessions", () => {
+  it("finds sessions by what was said, not just titles, and skips the app's notes", async () => {
+    const { Session, searchSessions } = await import("../src/index");
+    const cwd = await tempDir();
+    const a = Session.create(cwd);
+    await a.append({ role: "user", content: [{ type: "text", text: "Fix the login page" }] }, { role: "assistant", content: [{ type: "text", text: "The bug was in the OAuth callback handler." }] });
+    const b = Session.create(cwd);
+    await b.append({ role: "user", content: [{ type: "text", text: 'Hello <eternal-note kind="goal">\nOAuth secret note\n</eternal-note>' }] });
+    await a.flush();
+    await b.flush();
+    const found = await searchSessions([cwd], "oauth");
+    expect(found.map((m) => m.id)).toEqual([a.id]);
+    expect(found[0]).toMatchObject({ role: "assistant", snippet: expect.stringContaining("OAuth callback") });
   });
 });

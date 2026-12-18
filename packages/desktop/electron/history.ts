@@ -1,4 +1,5 @@
 import { diffDisplay, type Message, type Tool } from "@eternal-code/core";
+import { withoutNotes } from "../shared/timeline";
 import { relative } from "node:path";
 import type { ToolDisplay } from "../shared/api";
 import type { TimelineItem } from "../shared/timeline";
@@ -35,13 +36,14 @@ function isNote(text: string): boolean {
 export function historyTimeline(messages: readonly Message[], tools: readonly Tool<any>[], cwd: string): TimelineItem[] {
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
   const items: TimelineItem[] = [];
-  const results = new Map<string, { content: string; isError: boolean }>();
+  const results = new Map<string, { content: string; isError: boolean; image?: { mediaType: string; data: string } }>();
   for (const message of messages) {
     if (message.role !== "user") continue;
     for (const part of message.content) {
       if (part.type !== "tool_result") continue;
-      const content = typeof part.content === "string" ? part.content : part.content.map((c) => (c.type === "text" ? c.text : "[image]")).join("\n");
-      results.set(part.toolCallId, { content, isError: part.isError === true });
+      const content = typeof part.content === "string" ? part.content : part.content.map((c) => (c.type === "text" ? c.text : c.type === "document" ? "[PDF]" : "[image]")).join("\n");
+      const image = typeof part.content === "string" ? undefined : part.content.find((c) => c.type === "image");
+      results.set(part.toolCallId, { content: withoutNotes(content), isError: part.isError === true, ...(image && image.type === "image" ? { image: { mediaType: image.mediaType, data: image.data } } : {}) });
     }
   }
 
@@ -52,7 +54,16 @@ export function historyTimeline(messages: readonly Message[], tools: readonly To
       const notes = texts.filter(isNote);
       const text = texts.filter((t) => !isNote(t)).join("\n");
       const images = message.content.filter((part) => part.type === "image").length;
-      if (text.trim() || images) items.push({ kind: "user", id: `u-${index}`, text, images, messageIndex: index, at: 0 });
+      // Words sent mid-run ride along with tool results: shown, but not a place to rewind to.
+      const steered = message.content.some((part) => part.type === "tool_result") || notes.some((n) => n.includes('kind="steer"'));
+      // Files and folders the user mentioned with @path went along as notes.
+      const attached = notes.flatMap((note) => {
+        const found = /^<eternal-note kind="(file|folder)">\nThe user mentioned the (?:file|folder) (.+?)\. (?:Here it is|It holds)/.exec(note);
+        if (!found) return [];
+        return [found[1] === "folder" && !found[2]!.endsWith("/") ? `${found[2]}/` : found[2]!];
+      });
+      if (text.trim() || images)
+        items.push({ kind: "user", id: `u-${index}`, text, images, messageIndex: index, at: 0, ...(steered ? { steered: true } : {}), ...(attached.length ? { attached } : {}) });
       else if (notes.some((n) => n.includes('kind="goal-update"'))) items.push({ kind: "notice", id: `goal-${index}`, text: "Goal updated" });
       return;
     }
@@ -71,7 +82,8 @@ export function historyTimeline(messages: readonly Message[], tools: readonly To
           // Input that never validated: keep the name.
         }
         const result = results.get(part.id);
-        const display = result && !result.isError ? displayOf(part.name, part.input, result.content, cwd) : undefined;
+        const display =
+          result && !result.isError ? (displayOf(part.name, part.input, result.content, cwd) ?? (result.image ? { type: "image" as const, ...result.image } : undefined)) : undefined;
         items.push({
           kind: "tool",
           id: part.id,

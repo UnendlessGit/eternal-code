@@ -1,3 +1,4 @@
+import { FindBar } from "./FindBar";
 import { AnimatePresence, motion } from "motion/react";
 import { FileDiff, PanelLeftOpen, PanelRight, SquareTerminal } from "lucide-react";
 import { formatCost } from "../format";
@@ -42,10 +43,11 @@ export function ShowSidebar() {
 export function SessionScreen({ id }: { id: string }) {
   const session = useStore((s) => s.sessions[id]);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
+  const finding = useStore((s) => s.findOpen);
   if (!session) return null;
   const label = STATUS_TEXT[session.status];
   return (
-    <div className="session">
+    <div className={`session${finding ? " finding" : ""}`}>
       <header className={`topbar drag${sidebarOpen ? "" : " no-sidebar"}`}>
         <ShowSidebar />
         <span className="topbar-title" title={session.title}>{session.title}</span>
@@ -65,6 +67,7 @@ export function SessionScreen({ id }: { id: string }) {
         )}
         <PanelButtons projectPath={session.projectPath} />
       </header>
+      <FindBar items={session.items.length} />
       <Timeline session={session} />
       <div className="composer-wrap">
         <div className="composer-inner">
@@ -72,7 +75,7 @@ export function SessionScreen({ id }: { id: string }) {
             sessionId={session.id}
             projectPath={session.projectPath}
             autoFocus
-            placeholder={session.status === "idle" || session.status === "error" ? "Reply…" : "Add to the queue…"}
+            placeholder={session.status === "idle" || session.status === "error" ? "Reply…" : "Tell the agent something (it hears at its next step)…"}
             onSubmit={(input) => void actions.send(session.id, input)}
           />
         </div>

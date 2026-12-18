@@ -5,22 +5,29 @@ import {
   Check,
   ChevronRight,
   Copy,
+  FileCode2,
   FileDiff,
   FilePlus2,
   FileText,
+  FileX2,
   GitFork,
+  History,
+  MessageSquareText,
   Pencil,
   RotateCcw,
   Settings2,
+  SquareTerminal,
   Undo2,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { SessionView } from "../../shared/api";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { RewindTarget, RunFile, SessionView, WireResult } from "../../shared/api";
+import { api } from "../api";
 import type { TimelineItem } from "../../shared/timeline";
-import { formatDuration, formatWhen, plural } from "../format";
+import { formatCost, formatDuration, formatTokens, formatWhen, plural } from "../format";
 import { slashNames, splitSlash, useSkills } from "../slash";
 import { actions, store, useStore } from "../store";
 import { DiffView, Markdown } from "./Content";
+import { Menu, MenuItem, useMenu } from "./Menu";
 import { describeTools, StepGroup, ToolStep, type StepHandlers, type Tool } from "./Steps";
 import { Collapse, DotLoader, useElapsed, useStickToBottom } from "./ui";
 
@@ -61,12 +68,20 @@ function useNow(every: number) {
   return now;
 }
 
-function TimeButton({ at }: { at: number }) {
+function TimeButton({ at, result }: { at: number; result?: WireResult }) {
   const mode = useStore((s) => s.app?.settings.timeDisplay ?? "relative");
   useNow(30_000);
   if (!at) return null;
+  // What this turn took: time, tokens and cost.
+  const spent = result
+    ? [
+        formatDuration(result.durationMs),
+        `${formatTokens(result.usage.inputTokens + result.usage.cacheReadTokens + result.usage.cacheWriteTokens)} in, ${formatTokens(result.usage.outputTokens)} out`,
+        ...(result.costUsd !== undefined ? [formatCost(result.costUsd)] : []),
+      ].join(" · ")
+    : "";
   return (
-    <button className="time-btn" title={`${new Date(at).toLocaleString()} · click to switch`} onClick={() => actions.toggleTimeDisplay()}>
+    <button className="time-btn" title={`${new Date(at).toLocaleString()}${spent ? `\n${spent}` : ""}\nClick to switch the time format`} onClick={() => actions.toggleTimeDisplay()}>
       {formatWhen(at, mode)}
     </button>
   );
@@ -144,21 +159,47 @@ function UserMessage({ item, session, busy }: { item: UserItem; session: Session
       <div className="user-bubble user-text">
         {splitSlash(item.text, names).map((part, i) => (part.slash ? <span key={i} className="slash">{part.text}</span> : part.text))}
         {item.images > 0 && <span className="imgs">{item.images === 1 ? "1 image attached" : `${item.images} images attached`}</span>}
+        {item.attached?.length ? <span className="imgs" title="These went along with the message">Attached {item.attached.join(", ")}</span> : null}
       </div>
       <div className="msg-actions">
+        {item.steered && <span className="faint" style={{ fontSize: 11.5, marginRight: 4 }}>Sent while it worked</span>}
         <TimeButton at={item.at} />
-        <button className="icon-btn sm" aria-label="Fork from here" title="Fork from here" onClick={() => void actions.fork(session.id, item.messageIndex, item.text)}>
-          <GitFork size={13} />
-        </button>
-        <button className="icon-btn sm" aria-label="Retry" title="Retry" disabled={busy} onClick={() => void actions.resend(session.id, item.messageIndex, { text: item.text })}>
-          <RotateCcw size={13} />
-        </button>
-        <button className="icon-btn sm" aria-label="Edit" title="Edit" disabled={busy} onClick={() => (setDraft(item.text), setEditing(true))}>
-          <Pencil size={13} />
-        </button>
+        {/* A message sent mid-run sits between tool calls, and one before a summary is gone: nothing to rewind or fork to. */}
+        {!item.steered && !item.summarized && (
+          <>
+            <button className="icon-btn sm" aria-label="Fork from here" title="Fork from here" onClick={() => void actions.fork(session.id, item.messageIndex, item.text)}>
+              <GitFork size={13} />
+            </button>
+            <button className="icon-btn sm" aria-label="Retry" title="Retry" disabled={busy} onClick={() => void actions.resend(session.id, item.messageIndex, { text: item.text })}>
+              <RotateCcw size={13} />
+            </button>
+            <button className="icon-btn sm" aria-label="Edit" title="Edit" disabled={busy} onClick={() => (setDraft(item.text), setEditing(true))}>
+              <Pencil size={13} />
+            </button>
+            <RewindButton session={session} messageIndex={item.messageIndex} busy={busy} />
+          </>
+        )}
         <CopyButton text={item.text} label="Copy message" />
       </div>
     </div>
+  );
+}
+
+/** Back to before this message: the code, the conversation, or both (Claude Code's rewind). */
+function RewindButton({ session, messageIndex, busy }: { session: SessionView; messageIndex: number; busy: boolean }) {
+  const menu = useMenu();
+  const go = (what: RewindTarget) => void actions.rewind(session.id, messageIndex, what);
+  return (
+    <span className="anchor">
+      <button className="icon-btn sm" {...menu.trigger} aria-label="Rewind to here" title="Rewind to here" disabled={busy}>
+        <History size={13} />
+      </button>
+      <Menu open={menu.open} onClose={menu.close} place="bottom-end" width={290}>
+        <MenuItem label="Restore code and conversation" desc="Files and chat go back to before this message" icon={<History size={14} />} onSelect={() => go("both")} />
+        <MenuItem label="Restore conversation" desc="Drop this message and what followed; files stay" icon={<MessageSquareText size={14} />} onSelect={() => go("conversation")} />
+        <MenuItem label="Restore code" desc="Files go back; the chat stays" icon={<FileCode2 size={14} />} onSelect={() => go("code")} />
+      </Menu>
+    </span>
   );
 }
 
@@ -179,13 +220,28 @@ function Thinking({ item }: { item: Extract<TimelineItem, { kind: "thinking" }> 
   );
 }
 
-function ErrorCard({ item, onRetry }: { item: Extract<TimelineItem, { kind: "error" }>; onRetry?: () => void }) {
+/** When a Claude model is overloaded or stalls, the next one down is usually free (Claude Code falls back the same way). */
+const FALLBACK: Array<[RegExp, string, string]> = [
+  [/^claude-(opus|fable|mythos)/, "claude-sonnet-5-5", "Sonnet 5.5"],
+  [/^claude-sonnet/, "claude-haiku-5-5", "Haiku 5.5"],
+];
+const BUSY_KINDS = new Set(["overloaded", "rate_limit", "server", "stalled", "network"]);
+
+function ErrorCard({ item, onRetry, model, onSwitch }: { item: Extract<TimelineItem, { kind: "error" }>; onRetry?: () => void; model?: string; onSwitch?: (model: string) => void }) {
   const auth = item.errorKind === "auth" || item.errorKind === "billing";
+  const fallback = onSwitch && model && BUSY_KINDS.has(item.errorKind) ? FALLBACK.find(([pattern]) => pattern.test(model)) : undefined;
+  // OpenAI asks apps to point a used-up ChatGPT plan to its usage settings first.
+  const plan = /ChatGPT plan/.test(item.text) && item.errorKind === "rate_limit";
   return (
     <div className="error-card">
       <div>{item.text}</div>
-      {(auth || onRetry) && (
+      {(auth || onRetry || plan) && (
         <div className="row">
+          {plan && (
+            <button className="btn small primary" onClick={() => api.openExternal("https://chatgpt.com/#settings")}>
+              Manage usage <ArrowUpRight size={13} />
+            </button>
+          )}
           {auth && (
             <button className="btn small" onClick={() => actions.openSettings("models")}>
               <Settings2 size={13} /> Sign-in settings
@@ -194,6 +250,11 @@ function ErrorCard({ item, onRetry }: { item: Extract<TimelineItem, { kind: "err
           {onRetry && !auth && (
             <button className="btn small" onClick={onRetry}>
               <RotateCcw size={13} /> Try again
+            </button>
+          )}
+          {fallback && (
+            <button className="btn small ghost" onClick={() => onSwitch!(fallback[1])}>
+              Try with {fallback[2]}
             </button>
           )}
         </div>
@@ -266,6 +327,33 @@ interface ChangedFile {
   removed: number;
   created: boolean;
   patches: string[];
+  /** Changed by a command, not an edit: its patch comes from the run's snapshots. */
+  run?: number;
+  deleted?: boolean;
+}
+
+/** Adds what commands changed (from project snapshots) to what the agent's edits changed. */
+function withRunFiles(files: ChangedFile[], runs: Array<[string, RunFile[]]>, projectPath: string): ChangedFile[] {
+  const rel = (p: string) => (p.startsWith(projectPath + "/") ? p.slice(projectPath.length + 1) : p);
+  const seen = new Set(files.map((f) => rel(f.path)));
+  const extra: ChangedFile[] = [];
+  for (const [index, list] of runs) {
+    for (const f of list) {
+      if (seen.has(f.path)) continue;
+      seen.add(f.path);
+      extra.push({ path: f.path, added: f.added, removed: f.removed, created: f.status === "added", deleted: f.status === "deleted", patches: [], run: Number(index) });
+    }
+  }
+  return extra.length ? [...files, ...extra] : files;
+}
+
+function RunPatch({ session, file }: { session: SessionView; file: ChangedFile }) {
+  const [patch, setPatch] = useState<string | null>(null);
+  useEffect(() => {
+    void api.runDiff(session.id, file.run!, file.path).then(setPatch, () => setPatch(""));
+  }, [session.id, file.run, file.path]);
+  if (patch === null) return <div className="faint" style={{ padding: 10, fontSize: 12 }}>Loading…</div>;
+  return patch ? <DiffView patch={patch} maxRows={240} /> : <div className="faint" style={{ padding: 10, fontSize: 12 }}>No text changes to show.</div>;
 }
 
 function changedFiles(items: TimelineItem[]): ChangedFile[] {
@@ -296,11 +384,16 @@ function ChangesCard({ files, session, runIndex, busy }: { files: ChangedFile[];
       <div className="changes-head">
         <FileDiff size={14} color="var(--ink-3)" />
         <span>Changed {plural(files.length, "file")}</span>
-        <span className="mono" style={{ fontSize: 12 }}>
-          <span className="plus">+{added}</span> <span className="minus">−{removed}</span>
-        </span>
+        {files.length > 1 && (
+          <span className="mono" style={{ fontSize: 12 }}>
+            {added > 0 && <span className="plus">+{added}</span>} {removed > 0 && <span className="minus">−{removed}</span>}
+          </span>
+        )}
         <span className="spacer" />
         {undone && <span className="tag">Undone</span>}
+        <button className="btn small ghost" onClick={() => store.set((s) => ({ panel: { ...s.panel, open: true, tab: "changes" } }))} title="Open the Changes panel">
+          View changes
+        </button>
         {canUndo && (
           <button className="btn small ghost" disabled={busy} onClick={async () => setUndone(await actions.undo(session.id, runIndex!))} title="Put these files back the way they were">
             <Undo2 size={13} /> Undo
@@ -314,38 +407,39 @@ function ChangesCard({ files, session, runIndex, busy }: { files: ChangedFile[];
         return (
           <div key={f.path}>
             <button className="changes-row" onClick={() => setOpen(open === f.path ? null : f.path)} aria-expanded={open === f.path}>
-              <span className="ico">{f.created ? <FilePlus2 size={14} /> : <FileText size={14} />}</span>
-              <span>{name}</span>
+              <span className="ico">{f.deleted ? <FileX2 size={14} /> : f.created ? <FilePlus2 size={14} /> : <FileText size={14} />}</span>
+              <span style={f.deleted ? { textDecoration: "line-through", color: "var(--ink-3)" } : undefined}>{name}</span>
               {dir && <span className="dir">{dir}</span>}
+              {f.run !== undefined && (
+                <span className="by-command" title="Changed by a command">
+                  <SquareTerminal size={12} />
+                </span>
+              )}
               <span className="nums">
-                <span className="plus">+{f.added}</span>
-                <span className="minus">−{f.removed}</span>
+                {f.added > 0 && <span className="plus">+{f.added}</span>}
+                {f.removed > 0 && <span className="minus">−{f.removed}</span>}
               </span>
             </button>
             <Collapse open={open === f.path}>
               <div style={{ borderTop: "var(--hair) solid var(--line)", background: "#030304", maxHeight: 360, overflow: "auto" }}>
-                <DiffView patch={f.patches.join("\n")} maxRows={240} />
+                {f.run !== undefined ? open === f.path && <RunPatch session={session} file={f} /> : <DiffView patch={f.patches.join("\n")} maxRows={240} />}
               </div>
             </Collapse>
           </div>
         );
       })}
-      <div className="changes-foot">
-        {files.length > 4 && (
+      {files.length > 4 && (
+        <div className="changes-foot">
           <button className="muted" onClick={() => setShowAll((v) => !v)}>
             {showAll ? "Show less" : `Show ${files.length - 4} more`}
           </button>
-        )}
-        <span className="spacer" />
-        <button className="muted" style={{ display: "inline-flex", alignItems: "center", gap: 5 }} onClick={() => store.set((s) => ({ panel: { ...s.panel, open: true, tab: "changes" } }))}>
-          View changes <ArrowUpRight size={13} />
-        </button>
-      </div>
+        </div>
+      )}
     </div>
   );
 }
 
-const STATUS_WORD: Record<string, string> = { aborted: "Stopped", refused: "Declined", max_tokens: "Cut off", max_turns: "Turn limit", error: "Failed" };
+const STATUS_WORD: Record<string, string> = { aborted: "Stopped", refused: "Declined", max_tokens: "Cut off", max_turns: "Turn limit", error: "Failed", blocked: "Blocked by a hook" };
 
 function AnswerMeta({ result, text, onFork, latest }: { result?: ResultItem; text: string; onFork: () => void; latest: boolean }) {
   const status = result && result.result.status !== "completed" ? STATUS_WORD[result.result.status] : undefined;
@@ -353,7 +447,7 @@ function AnswerMeta({ result, text, onFork, latest }: { result?: ResultItem; tex
     <div className={`answer${latest ? " latest" : ""}`}>
       <div className="msg-actions" style={{ marginLeft: -6 }}>
         {status && <span className="time-btn" style={{ color: result!.result.status === "error" ? "var(--del)" : "var(--warn)" }}>{status}</span>}
-        {result && <TimeButton at={result.at} />}
+        {result && <TimeButton at={result.at} result={result.result} />}
         {text && <CopyButton text={text} label="Copy answer" />}
         <button className="icon-btn sm" aria-label="Fork from here" title="Fork from here" onClick={onFork}>
           <GitFork size={13} />
@@ -365,7 +459,8 @@ function AnswerMeta({ result, text, onFork, latest }: { result?: ResultItem; tex
 
 function WorkLine({ tools, items, result, open, onToggle }: { tools: Tool[]; items: TimelineItem[]; result?: ResultItem; open: boolean; onToggle: () => void }) {
   const thought = items.reduce((s, i) => s + (i.kind === "thinking" ? (i.durationMs ?? 0) : 0), 0);
-  const words = describeTools(tools) || (thought >= 1000 ? `Thought for ${formatDuration(thought)}` : "Worked on it");
+  const thinking = items.some((i) => i.kind === "thinking");
+  const words = describeTools(tools) || (thought >= 1000 ? `Thought for ${formatDuration(thought)}` : thinking ? "Thought" : "Worked on it");
   const added = tools.reduce((s, t) => s + (t.display?.type === "diff" ? t.display.added : 0), 0);
   const removed = tools.reduce((s, t) => s + (t.display?.type === "diff" ? t.display.removed : 0), 0);
   const failed = tools.filter((t) => t.status === "error").length;
@@ -374,12 +469,17 @@ function WorkLine({ tools, items, result, open, onToggle }: { tools: Tool[]; ite
       <ChevronRight className="chev" size={13} strokeWidth={2} />
       <span className="title">{words}</span>
       {added + removed > 0 && (
-        <span className="mono" style={{ fontSize: 12 }}>
-          <span className="plus">+{added}</span> <span className="minus">−{removed}</span>
+        <span className="nums" style={{ fontSize: 12 }}>
+          {added > 0 && <span className="plus">+{added}</span>} {removed > 0 && <span className="minus">−{removed}</span>}
         </span>
       )}
-      {failed > 0 && <span style={{ color: "var(--del)", fontSize: 12 }}>{failed} failed</span>}
-      {result && result.result.durationMs >= 1000 && <span className="faint mono" style={{ fontSize: 12 }}>{formatDuration(result.result.durationMs)}</span>}
+      {/* Steps that failed and were then fixed aren't a failed turn: red only when the turn itself didn't finish. */}
+      {failed > 0 && (
+        <span title="Steps that failed along the way" style={{ color: result && result.result.status !== "completed" ? "var(--del)" : "var(--ink-4)", fontSize: 12 }}>
+          {failed} failed
+        </span>
+      )}
+      {result && result.result.durationMs >= 1000 && <span className="faint nums" style={{ fontSize: 12 }}>{formatDuration(result.result.durationMs)}</span>}
     </button>
   );
 }
@@ -390,7 +490,11 @@ function TurnView({ turn, session, latest, nextUserIndex, fresh, busy }: { turn:
   const running = latest && busy;
   const finished = !!turn.result || !running;
   const tools = turn.items.filter((i): i is Tool => i.kind === "tool");
-  const files = useMemo(() => changedFiles(turn.items), [turn.items]);
+  const userIndex = turn.user?.messageIndex;
+  const files = useMemo(() => {
+    const runs = userIndex === undefined ? [] : Object.entries(session.runChanges).filter(([i]) => Number(i) >= userIndex && Number(i) < (nextUserIndex ?? Infinity));
+    return withRunFiles(changedFiles(turn.items), runs, session.projectPath);
+  }, [turn.items, session.runChanges, session.projectPath, userIndex, nextUserIndex]);
   const lastText = [...turn.items].reverse().find((i) => i.kind === "text") as Extract<TimelineItem, { kind: "text" }> | undefined;
   const errors = turn.items.filter((i) => i.kind === "error") as Array<Extract<TimelineItem, { kind: "error" }>>;
   const fork = () => void actions.fork(session.id, nextUserIndex);
@@ -423,7 +527,15 @@ function TurnView({ turn, session, latest, nextUserIndex, fresh, busy }: { turn:
         )}
         {notices.map((n) => <div key={n.id} className="notice quiet">{n.text}</div>)}
         {lastText && <Markdown text={lastText.text} />}
-        {errors.map((e) => <ErrorCard key={e.id} item={e} onRetry={latest ? retry : undefined} />)}
+        {errors.map((e) => (
+          <ErrorCard
+            key={e.id}
+            item={e}
+            onRetry={latest ? retry : undefined}
+            model={session.options.model}
+            onSwitch={latest && retry ? async (model) => { await actions.setOptions(session.id, { model }); retry(); } : undefined}
+          />
+        ))}
         {files.length > 0 && <ChangesCard files={files} session={session} runIndex={turn.user?.messageIndex} busy={busy} />}
         {(turn.result || lastText) && <AnswerMeta result={turn.result} text={lastText?.text ?? ""} onFork={fork} latest={latest} />}
       </div>
@@ -439,6 +551,27 @@ function TurnView({ turn, session, latest, nextUserIndex, fresh, busy }: { turn:
     </div>
   );
 }
+
+const sameItems = (a: TimelineItem[], b: TimelineItem[]) => a.length === b.length && a.every((item, i) => item === b[i]);
+
+/**
+ * Finished turns don't change while a newer one streams, so they skip re-rendering: only the latest
+ * turn follows every update. Long chats stay as fast as short ones.
+ */
+const TurnMemo = memo(
+  TurnView,
+  (a, b) =>
+    a.latest === b.latest &&
+    a.busy === b.busy &&
+    a.nextUserIndex === b.nextUserIndex &&
+    a.turn.user === b.turn.user &&
+    a.turn.result === b.turn.result &&
+    sameItems(a.turn.items, b.turn.items) &&
+    a.session.undoable === b.session.undoable &&
+    a.session.runChanges === b.session.runChanges &&
+    a.session.id === b.session.id &&
+    (!a.latest || a.session === b.session),
+);
 
 const VERBS = ["Thinking", "Working", "Reading the code", "Working it out", "Putting it together"];
 
@@ -494,7 +627,7 @@ export function Timeline({ session }: { session: SessionView }) {
     <div className="timeline" ref={ref}>
       <div className="timeline-inner">
         {turns.map((turn, i) => (
-          <TurnView
+          <TurnMemo
             key={turn.key}
             turn={turn}
             session={session}

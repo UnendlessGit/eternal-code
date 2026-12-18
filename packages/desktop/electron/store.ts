@@ -6,13 +6,14 @@ import { existsSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  DEFAULT_SETTINGS,
-  NO_FOLDER,
   type AppSettings,
   type AuthSource,
+  DEFAULT_SETTINGS,
   type Library,
   type ModelOption,
+  NO_FOLDER,
   type ProjectInfo,
+  type ScheduledTask,
   type Section,
   type SessionMeta,
 } from "../shared/api";
@@ -21,10 +22,15 @@ interface StoredState {
   settings: AppSettings;
   projects: ProjectInfo[];
   library: Library;
+  scheduledTasks?: ScheduledTask[];
+  /** Where the window was, to open it there again. */
+  window?: { x: number; y: number; width: number; height: number; maximized?: boolean };
 }
 
 const file = () => path.join(eternalHome(), "app.json");
 const keyFile = () => path.join(eternalHome(), "anthropic-key.bin");
+const openaiKeyFile = () => path.join(eternalHome(), "openai-key.bin");
+const serviceKeysFile = () => path.join(eternalHome(), "service-keys.bin");
 export const chatsDir = () => path.join(eternalHome(), "chats");
 
 /** The app's own settings, projects and sidebar arrangement, kept in ~/.eternal/app.json. */
@@ -43,6 +49,8 @@ export class AppStore {
           order: Array.isArray(raw.library?.order) ? raw.library!.order : [],
           meta: raw.library?.meta && typeof raw.library.meta === "object" ? raw.library.meta : {},
         },
+        scheduledTasks: Array.isArray(raw.scheduledTasks) ? raw.scheduledTasks.filter((t) => t && typeof t.id === "string" && t.schedule) : [],
+        ...(raw.window && typeof raw.window.width === "number" ? { window: raw.window } : {}),
       };
     } catch {
       // First run, or unreadable: defaults.
@@ -53,6 +61,59 @@ export class AppStore {
     } catch {
       this.#apiKey = undefined;
     }
+    try {
+      if (safeStorage.isEncryptionAvailable()) this.#serviceKeys = JSON.parse(safeStorage.decryptString(await fs.readFile(serviceKeysFile())));
+    } catch {
+      this.#serviceKeys = {};
+    }
+    try {
+      const blob = await fs.readFile(openaiKeyFile());
+      if (safeStorage.isEncryptionAvailable()) this.#openaiKey = safeStorage.decryptString(blob);
+    } catch {
+      this.#openaiKey = undefined;
+    }
+  }
+
+  #openaiKey: string | undefined;
+  /** Keys for OpenRouter, Gemini and the like, by service id. */
+  #serviceKeys: Record<string, string> = {};
+
+  serviceKey(id: string): string | undefined {
+    return this.#serviceKeys[id];
+  }
+
+  get serviceKeyIds(): string[] {
+    return Object.keys(this.#serviceKeys);
+  }
+
+  async setServiceKey(id: string, key: string | null): Promise<void> {
+    if (key) {
+      if (!safeStorage.isEncryptionAvailable()) throw new Error("This system can't store the key securely.");
+      this.#serviceKeys[id] = key.trim();
+    } else delete this.#serviceKeys[id];
+    await fs.mkdir(eternalHome(), { recursive: true });
+    await fs.writeFile(serviceKeysFile(), safeStorage.encryptString(JSON.stringify(this.#serviceKeys)), { mode: 0o600 });
+  }
+
+  get openaiKey(): string | undefined {
+    return this.#openaiKey ?? process.env.OPENAI_API_KEY;
+  }
+
+  /** Whether the OpenAI key was saved here (rather than coming from the environment). */
+  get openaiKeySaved(): boolean {
+    return !!this.#openaiKey;
+  }
+
+  async setOpenAIKey(key: string | null): Promise<void> {
+    if (!key) {
+      this.#openaiKey = undefined;
+      await fs.rm(openaiKeyFile(), { force: true });
+      return;
+    }
+    if (!safeStorage.isEncryptionAvailable()) throw new Error("This system can't store the key securely.");
+    await fs.mkdir(eternalHome(), { recursive: true });
+    await fs.writeFile(openaiKeyFile(), safeStorage.encryptString(key.trim()), { mode: 0o600 });
+    this.#openaiKey = key.trim();
   }
 
   async save(): Promise<void> {

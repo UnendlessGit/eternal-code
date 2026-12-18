@@ -84,3 +84,17 @@ describe("parsePatch", () => {
     expect(after[0]).toMatchObject({ status: "running", question: { state: "answered", answer: "B" } });
   });
 });
+
+describe("attached files", () => {
+  it("go on the latest message from the user", async () => {
+    const { applyAgentEvent } = await import("../shared/timeline");
+    const items = [
+      { kind: "user" as const, id: "u1", text: "first", images: 0, messageIndex: 0, at: 0 },
+      { kind: "user" as const, id: "u2", text: "look at @a.ts", images: 0, messageIndex: 2, at: 0 },
+      { kind: "notice" as const, id: "n", text: "x" },
+    ];
+    const next = applyAgentEvent(items, { type: "attached", names: ["a.ts"] });
+    expect(next[1]).toMatchObject({ id: "u2", attached: ["a.ts"] });
+    expect(next[0]).not.toHaveProperty("attached");
+  });
+});

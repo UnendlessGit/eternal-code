@@ -107,3 +107,51 @@ describe("formatting", () => {
     expect(stripControl("a\x1b[2Kb\x07c")).toBe("abc");
   });
 });
+
+describe("Tab completion", () => {
+  it("completes commands, skills and project files", async () => {
+    const { createCompleter } = await import("../src/complete");
+    const fsp = await import("node:fs/promises");
+    const os = await import("node:os");
+    const pathMod = await import("node:path");
+    const cwd = await fsp.mkdtemp(pathMod.join(os.tmpdir(), "complete-"));
+    await fsp.mkdir(pathMod.join(cwd, "src"));
+    await fsp.writeFile(pathMod.join(cwd, "src", "app.ts"), "");
+    await fsp.writeFile(pathMod.join(cwd, "src", "api.ts"), "");
+    await fsp.writeFile(pathMod.join(cwd, ".env"), "");
+    await fsp.writeFile(pathMod.join(cwd, "my notes.md"), "");
+    await fsp.mkdir(pathMod.join(cwd, "node_modules"));
+    const complete = createCompleter(cwd, () => ["deploy-check"]);
+    expect(complete("/com")).toEqual([["/compact "], "/com"]);
+    expect(complete("/de")[0]).toEqual(["/deploy-check "]);
+    expect(complete("look at @sr")).toEqual([["@src/"], "@sr"]);
+    expect(complete("look at @src/ap")).toEqual([["@src/api.ts", "@src/app.ts"], "@src/ap"]);
+    expect(complete("@")[0]).toEqual(["@src/", '@"my notes.md"']);
+    expect(complete("@my")[0]).toEqual(['@"my notes.md"']);
+    expect(complete("@.e")[0]).toEqual(["@.env"]);
+    expect(complete("@../")[0]).toEqual([]);
+    expect(complete("plain words")[0]).toEqual([]);
+    await fsp.rm(cwd, { recursive: true, force: true });
+  });
+});
+
+describe("resuming a session", () => {
+  it("shows the last exchanges: what the user asked and the agent's last words", async () => {
+    const { recentExchanges } = await import("../src/interactive");
+    const recap = recentExchanges(
+      [
+        { role: "user", content: [{ type: "text", text: "first question" }] },
+        { role: "assistant", content: [{ type: "text", text: "first answer" }] },
+        { role: "user", content: [{ type: "text", text: '<eternal-note kind="steer">\nx\n</eternal-note>\nfix the bug' }] },
+        { role: "assistant", content: [{ type: "text", text: "Looking." }, { type: "tool_call", id: "1", name: "bash", input: {} }] },
+        { role: "user", content: [{ type: "tool_result", toolCallId: "1", content: "ok" }] },
+        { role: "assistant", content: [{ type: "text", text: "Fixed it.\nline 2\nline 3\nline 4" }] },
+      ],
+      1,
+    );
+    expect(recap).toEqual([
+      { role: "user", text: "fix the bug" },
+      { role: "assistant", text: "Fixed it.\nline 2\nline 3 …" },
+    ]);
+  });
+});

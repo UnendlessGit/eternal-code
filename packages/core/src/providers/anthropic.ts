@@ -28,6 +28,8 @@ export interface AnthropicProviderOptions {
   baseURL?: string;
   /** Retries for rate limits, overload and dropped connections. */
   maxRetries?: number;
+  /** How long a response may go silent before it counts as stalled. */
+  idleTimeoutMs?: number;
   /** Re-run a declined request on Anthropic's chosen fallback model, on models that support it. Default true. */
   fallbacks?: boolean;
   /** Let the API summarize old context when a conversation gets long, on models that support it. Default true. */
@@ -36,9 +38,14 @@ export interface AnthropicProviderOptions {
   showThinking?: boolean;
   /** Input tokens at which the server summarizes old context. The API's default is 150K. */
   compactAt?: number;
+  /** Let Claude search the web (Anthropic runs the searches). Default true. */
+  webSearch?: boolean;
 }
 
 /** Claude through the Anthropic Messages API, streaming. */
+/** Long, quiet thinking is normal; ten silent minutes is not. */
+const IDLE_TIMEOUT_MS = 10 * 60_000;
+
 export class AnthropicProvider implements ModelProvider {
   readonly id = ANTHROPIC_PROVIDER_ID;
   readonly #options: AnthropicProviderOptions;
@@ -64,26 +71,44 @@ export class AnthropicProvider implements ModelProvider {
     return claudeCost(model, usage);
   }
 
+  /** Claude models from the 4.6 generation on read 1M tokens; earlier ones 200K. */
+  contextWindow(model: string): number {
+    return /fable|mythos|opus-(4-[6-9]|5)|sonnet-(4-6|5)|haiku-5/.test(model) ? 1_000_000 : 200_000;
+  }
+
   async send(request: ModelRequest, onEvent: (event: ProviderEvent) => void): Promise<ModelResponse> {
     const params = buildParams(request, this.#options);
+    // A response that goes completely quiet for this long has stalled: stop waiting on it.
+    const watchdog = new AbortController();
+    let stalled = false;
+    let timer: NodeJS.Timeout | undefined;
+    const alive = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        stalled = true;
+        watchdog.abort();
+      }, this.#options.idleTimeoutMs ?? IDLE_TIMEOUT_MS);
+    };
+    const signal = request.signal ? AbortSignal.any([request.signal, watchdog.signal]) : watchdog.signal;
     let stream;
     try {
-      stream = this.client.beta.messages.stream(
-        params,
-        request.signal ? { signal: request.signal } : undefined,
-      );
+      stream = this.client.beta.messages.stream(params, { signal });
     } catch (error) {
       throw toEngineError(error);
     }
+    alive();
+    stream.on("streamEvent", alive);
 
     stream.on("text", (text) => onEvent({ type: "text_delta", text }));
     stream.on("thinking", (text) => {
       if (text) onEvent({ type: "thinking_delta", text });
     });
+    const serverStarts = new Map<string, number>();
     stream.on("streamEvent", (event) => {
       if (event.type !== "content_block_start") return;
       const block = event.content_block;
       if (block.type === "tool_use") onEvent({ type: "tool_call_start", id: block.id, name: block.name });
+      else if (block.type === "server_tool_use") serverStarts.set(block.id, Date.now());
       else if (block.type === "fallback") {
         onEvent({
           type: "notice",
@@ -96,8 +121,14 @@ export class AnthropicProvider implements ModelProvider {
     let message: BetaMessage;
     try {
       message = await stream.finalMessage();
+      reportServerTools(message, serverStarts, onEvent);
     } catch (error) {
+      if (stalled && !request.signal?.aborted) {
+        throw new EngineError("network", `Claude's response stalled (nothing for ${Math.round((this.#options.idleTimeoutMs ?? IDLE_TIMEOUT_MS) / 60_000)} minutes). Try again.`, { retryable: true, cause: error });
+      }
       throw toEngineError(error);
+    } finally {
+      clearTimeout(timer);
     }
     return fromAnthropicResponse(message);
   }
@@ -138,8 +169,41 @@ export function buildParams(request: ModelRequest, options: AnthropicProviderOpt
       edits: [{ type: "compact_20260112", ...(options.compactAt ? { trigger: { type: "input_tokens", value: options.compactAt } } : {}) }],
     };
   }
+  // Web search runs on Anthropic's side; current models filter results with code before reading them.
+  if (info?.adaptiveThinking && options.webSearch !== false && request.tools.length > 0) {
+    params.tools = [...(params.tools ?? []), { type: "web_search_20260318", name: "web_search", max_uses: 8 } as unknown as BetaTool];
+  }
   if (betas.length > 0) params.betas = betas;
   return params;
+}
+
+/** Reports the searches Claude ran on Anthropic's side as finished steps: the query and what it found. */
+function reportServerTools(message: BetaMessage, starts: Map<string, number>, onEvent: (event: ProviderEvent) => void): void {
+  const blocks = message.content as unknown as Array<Record<string, any>>;
+  // Code runs that filter results are part of a search, not steps of their own. A search that failed
+  // and was retried is noise; failures show only when nothing succeeded.
+  const resultOf = (use: Record<string, any>) => blocks.find((b) => typeof b.type === "string" && b.type.endsWith("_tool_result") && b.tool_use_id === use.id);
+  const failed = (use: Record<string, any>) => !Array.isArray(resultOf(use)?.content);
+  const searches = blocks.filter((b) => b.type === "server_tool_use" && b.name === "web_search");
+  const anyOk = searches.some((use) => !failed(use));
+  for (const use of searches.filter((u) => !anyOk || !failed(u))) {
+    const result = resultOf(use);
+    const query = typeof use.input?.query === "string" ? use.input.query : "";
+    const title = use.name === "web_search" ? (query ? `Searched the web for "${query}"` : "Searched the web") : use.name;
+    const items = Array.isArray(result?.content) ? (result!.content as Array<{ title?: string; url?: string }>).filter((r) => r.url) : [];
+    const isError = !!result && !Array.isArray(result.content) && result.content?.type?.endsWith("error");
+    onEvent({ type: "tool_call", id: use.id, name: use.name, input: use.input ?? {}, title });
+    onEvent({
+      type: "tool_result",
+      id: use.id,
+      name: use.name,
+      title,
+      content: isError ? `Search failed: ${result!.content.error_code ?? "unknown error"}` : items.map((r) => `${r.title ?? r.url} — ${r.url}`).join("\n") || "No results.",
+      isError,
+      summary: isError ? "Failed" : `${items.length} result${items.length === 1 ? "" : "s"}`,
+      durationMs: Date.now() - (starts.get(use.id) ?? Date.now()),
+    });
+  }
 }
 
 export function toAnthropicTool(spec: ToolSpec): BetaTool {
@@ -195,10 +259,16 @@ function userPartToAnthropic(part: UserContent): BetaContentBlockParam {
             : part.content.map((item) =>
                 item.type === "text"
                   ? { type: "text" as const, text: item.text }
-                  : {
-                      type: "image" as const,
-                      source: { type: "base64" as const, media_type: item.mediaType, data: item.data },
-                    },
+                  : item.type === "document"
+                    ? {
+                        type: "document" as const,
+                        source: { type: "base64" as const, media_type: item.mediaType, data: item.data },
+                        ...(item.name ? { title: item.name } : {}),
+                      }
+                    : {
+                        type: "image" as const,
+                        source: { type: "base64" as const, media_type: item.mediaType, data: item.data },
+                      },
               ),
         ...(part.isError ? { is_error: true } : {}),
       };
@@ -307,6 +377,10 @@ export function toEngineError(error: unknown): EngineError {
   }
   if (error instanceof Anthropic.ContentTooLargeError) {
     return make("context_exceeded", "The request is too large for the API.", false, 413);
+  }
+  // "prompt is too long: 1012345 tokens > 1000000 maximum" comes back as a 400.
+  if (error instanceof Anthropic.BadRequestError && /prompt is too long|too many tokens|exceeds? the (maximum )?context/i.test(detail)) {
+    return make("context_exceeded", "The conversation no longer fits in the model's context window.", false, 400);
   }
   if (error instanceof Anthropic.BadRequestError || error instanceof Anthropic.NotFoundError || error instanceof Anthropic.UnprocessableEntityError) {
     return make("bad_request", `Anthropic rejected the request: ${detail}`, false, error.status);

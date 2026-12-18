@@ -7,6 +7,7 @@ import {
   builtinTools,
   emptyUsage,
   FileTracker,
+  type Hooks,
   PermissionManager,
   type AgentEvent,
   type AssistantContent,
@@ -84,7 +85,7 @@ export function call(name: string, input: unknown, id = `call_${++callCounter}`)
 export function makeAgent(
   cwd: string,
   steps: Step[],
-  options: { permissions?: PermissionOptions; tools?: Tool<any>[] } = {},
+  options: { permissions?: PermissionOptions; tools?: Tool<any>[]; hooks?: Hooks } = {},
 ): { agent: Agent; provider: FakeProvider } {
   const provider = new FakeProvider(steps);
   const agent = new Agent({
@@ -94,6 +95,7 @@ export function makeAgent(
     systemPrompt: "You are a test.",
     tools: options.tools ?? builtinTools(),
     permissions: new PermissionManager(options.permissions ?? { mode: "full-auto" }),
+    ...(options.hooks ? { hooks: options.hooks } : {}),
   });
   return { agent, provider };
 }

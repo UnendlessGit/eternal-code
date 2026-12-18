@@ -293,3 +293,260 @@ describe("Agent", () => {
     expect(agent.costUsd).toBeCloseTo(0.002);
   });
 });
+
+describe("loop detection", () => {
+  it("nudges an agent repeating itself, then stops it", async () => {
+    const { tempDir, makeAgent, reply, call, collect } = await import("./helpers");
+    const cwd = await tempDir();
+    const same = () => reply([call("glob", { pattern: "*.nothing" })]);
+    const { agent } = makeAgent(cwd, Array.from({ length: 10 }, same));
+    const { result, events } = await collect(agent.run("find it"));
+    expect(result.status).toBe("max_turns");
+    expect(events.some((e) => e.type === "notice" && /same call 8 times/.test(e.message))).toBe(true);
+    expect(JSON.stringify(agent.messages)).toContain("Step back");
+  });
+});
+
+describe("steering", () => {
+  it("hands a message sent mid-run to the agent with the next tool results", async () => {
+    const { tempDir, makeAgent, reply, call, collect } = await import("./helpers");
+    const cwd = await tempDir();
+    const { agent, provider } = makeAgent(cwd, [reply([call("bash", { command: "sleep 0.3; echo done" })]), reply("ok, using yarn")]);
+    const run = collect(agent.run("install deps"));
+    setTimeout(() => agent.steer("use yarn, not npm"), 100);
+    const { events } = await run;
+    const second = JSON.stringify(provider.requests[1]!.messages.at(-1));
+    expect(second).toContain("use yarn, not npm");
+    expect(second).toContain("tool_result");
+    expect(events.some((e) => e.type === "steered" && e.text === "use yarn, not npm")).toBe(true);
+  });
+
+  it("answers a message that arrives as the agent finishes, in the same run", async () => {
+    const { tempDir, makeAgent, reply, collect } = await import("./helpers");
+    const cwd = await tempDir();
+    let steerNow: (() => void) | undefined;
+    const { agent, provider } = makeAgent(cwd, [
+      async (request, emit) => {
+        steerNow?.();
+        return reply("first answer")(request, emit);
+      },
+      reply("second answer"),
+    ]);
+    steerNow = () => agent.steer("and also check the tests");
+    const { result } = await collect(agent.run("explain"));
+    expect(result.text).toBe("second answer");
+    expect(JSON.stringify(provider.requests[1]!.messages.at(-1))).toContain("and also check the tests");
+  });
+});
+
+describe("side questions", () => {
+  it("answers without adding anything to the conversation", async () => {
+    const { tempDir, makeAgent, reply, collect } = await import("./helpers");
+    const cwd = await tempDir();
+    const { agent, provider } = makeAgent(cwd, [reply("Done with the task."), reply("It's in src/auth.ts.")]);
+    await collect(agent.run("do the task"));
+    const before = agent.messages.length;
+    const answer = await agent.sideQuestion("btw, where's the auth code?");
+    expect(answer).toBe("It's in src/auth.ts.");
+    expect(agent.messages.length).toBe(before);
+    expect(JSON.stringify(provider.requests[1]!.messages.at(-1))).toContain("btw, where's the auth code?");
+  });
+});
+
+describe("folder instructions", () => {
+  it("hands over a subfolder's AGENTS.md the first time the agent works there", async () => {
+    const fs = await import("node:fs/promises");
+    const { tempDir, makeAgent, reply, call, collect } = await import("./helpers");
+    const cwd = await tempDir();
+    await fs.mkdir(`${cwd}/web/src`, { recursive: true });
+    await fs.writeFile(`${cwd}/web/AGENTS.md`, "Use pnpm in web/, never npm.");
+    await fs.writeFile(`${cwd}/web/src/a.ts`, "a");
+    await fs.writeFile(`${cwd}/web/src/b.ts`, "b");
+    const { agent } = makeAgent(cwd, [reply([call("read_file", { path: "web/src/a.ts" })]), reply([call("read_file", { path: "web/src/b.ts" })]), reply("ok")]);
+    await collect(agent.run("look"));
+    const first = JSON.stringify(agent.messages[2]);
+    const second = JSON.stringify(agent.messages[4]);
+    expect(first).toContain("Use pnpm in web/");
+    expect(second).not.toContain("Use pnpm in web/");
+  });
+});
+
+describe("transient failures", () => {
+  it("tries a broken-off response again instead of ending the turn", async () => {
+    const { tempDir, makeAgent, reply, collect } = await import("./helpers");
+    const { EngineError } = await import("../src/index");
+    const cwd = await tempDir();
+    const { agent } = makeAgent(cwd, [
+      () => {
+        throw new EngineError("overloaded", "Claude is overloaded.", { retryable: true });
+      },
+      reply("all good"),
+    ]);
+    const { result, events } = await collect(agent.run("hi"));
+    expect(result.status).toBe("completed");
+    expect(result.text).toBe("all good");
+    expect(events.some((e) => e.type === "retry")).toBe(true);
+  }, 15_000);
+
+  it("doesn't retry what can't succeed", async () => {
+    const { tempDir, makeAgent, collect } = await import("./helpers");
+    const { EngineError } = await import("../src/index");
+    const cwd = await tempDir();
+    const { agent } = makeAgent(cwd, [
+      () => {
+        throw new EngineError("auth", "Bad key.", { status: 401 });
+      },
+    ]);
+    const { result } = await collect(agent.run("hi"));
+    expect(result.status).toBe("error");
+  });
+});
+
+describe("context overflow", () => {
+  it("summarizes once and carries on when the conversation no longer fits", async () => {
+    const cwd = await tempDir();
+    await fs.writeFile(path.join(cwd, "big.txt"), "a line of text in a big file\n".repeat(1000));
+    const tooBig = new EngineError("context_exceeded", "prompt is too long");
+    const { agent, provider } = makeAgent(cwd, [
+      reply([call("read_file", { path: "big.txt" })]),
+      // The next request overflows, and so does summarizing the whole history.
+      () => { throw tooBig; },
+      () => { throw tooBig; },
+      reply("Goal: read big.txt and report its size. Done so far: read it. Next: answer."),
+      reply("It's 50,000 characters."),
+    ]);
+    const { events, result } = await collect(agent.run("How big is big.txt?"));
+    expect(result.status).toBe("completed");
+    expect(result.text).toContain("50,000");
+    expect(events.some((e) => e.type === "notice" && /outgrew the context window/.test(e.message))).toBe(true);
+    // The fallback summary request carried a trimmed transcript instead of the messages.
+    const fallback = provider.requests[3]!;
+    expect(fallback.messages).toHaveLength(1);
+    expect(JSON.stringify(fallback.messages[0])).toContain("characters left out");
+    // The run went on from the summary.
+    const last = provider.requests[4]!;
+    expect(JSON.stringify(last.messages)).toContain("Goal: read big.txt");
+    expect(JSON.stringify(last.messages)).toContain('kind=\\"continue\\"');
+  });
+
+  it("stops with the error when summarizing doesn't help", async () => {
+    const cwd = await tempDir();
+    const tooBig = new EngineError("context_exceeded", "prompt is too long");
+    const { agent } = makeAgent(cwd, [
+      reply([call("glob", { pattern: "*" })]),
+      () => { throw tooBig; },
+      reply("Summary."),
+      () => { throw tooBig; },
+    ]);
+    const { result } = await collect(agent.run("list files"));
+    expect(result.status).toBe("error");
+    expect(result.error?.kind).toBe("context_exceeded");
+  });
+});
+
+describe("task list reminder", () => {
+  it("reminds the model when its task list goes a few steps without an update", async () => {
+    const cwd = await tempDir();
+    const items = [{ content: "Look around", status: "in_progress" }, { content: "Report", status: "pending" }];
+    const { agent, provider } = makeAgent(cwd, [
+      reply([call("todo_write", { items })]),
+      reply([call("glob", { pattern: "*" })]),
+      reply([call("glob", { pattern: "*.md" })]),
+      reply([call("glob", { pattern: "*.ts" })]),
+      reply("Done."),
+    ]);
+    const { result } = await collect(agent.run("Look around and report."));
+    expect(result.status).toBe("completed");
+    const sent = provider.requests.map((r) => JSON.stringify(r.messages.at(-1)));
+    expect(sent.filter((m) => m.includes('kind=\\"todos\\"'))).toHaveLength(1);
+    expect(sent[4]).toContain('kind=\\"todos\\"');
+  });
+});
+
+describe("compact with instructions", () => {
+  it("asks the summary to keep what the user named in focus", async () => {
+    const cwd = await tempDir();
+    const { agent, provider } = makeAgent(cwd, [reply("Hello."), reply("Summary about the API.")]);
+    await collect(agent.run("hi"));
+    await agent.compact(undefined, "manual", "the API changes");
+    expect(JSON.stringify(provider.requests[1]!.messages.at(-1))).toContain("focus on: the API changes");
+  });
+});
+
+describe("compaction safety", () => {
+  it("keeps the conversation when the summary comes back empty", async () => {
+    const cwd = await tempDir();
+    const { agent } = makeAgent(cwd, [reply("Hello."), reply("")]);
+    await collect(agent.run("hi"));
+    const before = agent.messages.length;
+    await expect(agent.compact()).rejects.toThrow(/empty/);
+    expect(agent.messages.length).toBe(before);
+  });
+
+  it("won't start a run while a summary is being written", async () => {
+    const cwd = await tempDir();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { agent } = makeAgent(cwd, [reply("Hello."), async (req, emit) => (await gate, reply("Summary.")(req, emit))]);
+    await collect(agent.run("hi"));
+    const compacting = agent.compact();
+    await expect(collect(agent.run("another"))).rejects.toThrow(/running/);
+    release();
+    await compacting;
+    await expect(agent.rewind(99)).rejects.toThrow(/summarized away/);
+  });
+});
+
+describe("@mentioned files", () => {
+  it("sends project files the user names along with the message, but not denied or outside ones", async () => {
+    const cwd = await tempDir();
+    const outside = await tempDir();
+    await fs.mkdir(path.join(cwd, "src"));
+    await fs.writeFile(path.join(cwd, "src", "app.ts"), "export const answer = 42;\n");
+    await fs.writeFile(path.join(cwd, ".env"), "TOKEN=secret\n");
+    await fs.writeFile(path.join(cwd, "my notes.md"), "spaced name\n");
+    await fs.mkdir(path.join(cwd, "app", "@modal"), { recursive: true });
+    await fs.writeFile(path.join(cwd, "app", "@modal", "page.tsx"), "modal page\n");
+    await fs.copyFile(path.join(import.meta.dirname, "fixtures", "secret.pdf"), path.join(cwd, "doc.pdf"));
+    await fs.writeFile(path.join(cwd, "big.txt"), `${"x".repeat(1500)}\n`.repeat(1500));
+    await fs.writeFile(path.join(outside, "x.txt"), "outside\n");
+    const { agent, provider } = makeAgent(cwd, [reply("Seen.")], { permissions: { mode: "ask", deny: ["Read(.env)"] } });
+    const { events } = await collect(agent.run(`@Override @Inject @a @b @c @d @e @f @g @h @i. What's in @src/app.ts? Also @app/@modal/page.tsx @doc.pdf @big.txt @"my notes.md", @.env, @${path.join(outside, "x.txt")}, @src/ and user@example.com.`));
+    const sent = provider.requests[0]!.messages[0]!.content.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("\n");
+    expect(sent).toContain('<eternal-note kind="file">\nThe user mentioned the file src/app.ts.');
+    expect(sent).toContain("export const answer = 42;");
+    expect(sent).not.toContain("TOKEN=secret");
+    expect(sent).not.toContain("outside\n");
+    expect(sent).toContain("spaced name");
+    expect(sent).toContain("modal page");
+    expect(events.find((e) => e.type === "attached")).toEqual({ type: "attached", names: ["src/app.ts", "app/@modal/page.tsx", "big.txt", "my notes.md", "src/"] });
+    expect(sent).not.toContain("The user mentioned the file doc.pdf");
+    expect(agent.files.hasRead(path.join(cwd, "doc.pdf"))).toBe(false);
+    expect(sent.length).toBeLessThan(70_000);
+    expect(sent).toContain("[Cut here: read the rest with read_file and an offset.]");
+    expect(sent).toContain('<eternal-note kind="folder">\nThe user mentioned the folder src/. It holds:\napp.ts\n</eternal-note>');
+    expect(sent.match(/kind="file"/g)).toHaveLength(4);
+    // Read, so it can be edited without reading it again.
+    expect(agent.files.hasRead(path.join(cwd, "src", "app.ts"))).toBe(true);
+  });
+});
+
+describe("@mentions in a message sent mid-run", () => {
+  it("attaches them like any other message", async () => {
+    const cwd = await tempDir();
+    await fs.writeFile(path.join(cwd, "late.ts"), "export const late = true;\n");
+    let agentRef: import("../src/index").Agent | undefined;
+    const { agent, provider } = makeAgent(cwd, [
+      (request, emit) => {
+        agentRef!.steer("also look at @late.ts");
+        return reply("Working on it.")(request, emit);
+      },
+      reply("Seen it."),
+    ]);
+    agentRef = agent;
+    await collect(agent.run("start"));
+    const sent = provider.requests[1]!.messages.at(-1)!.content.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("\n");
+    expect(sent).toContain("also look at @late.ts");
+    expect(sent).toContain("export const late = true;");
+  });
+});

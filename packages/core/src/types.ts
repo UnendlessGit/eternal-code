@@ -17,6 +17,15 @@ export interface ImagePart {
   data: string;
 }
 
+/** A PDF a tool returned (read_file): Claude reads it natively, OpenAI as a file; others get a note. */
+export interface DocumentPart {
+  type: "document";
+  mediaType: "application/pdf";
+  /** Base64-encoded file bytes. */
+  data: string;
+  name?: string;
+}
+
 /** A request from the model to run a tool. */
 export interface ToolCallPart {
   type: "tool_call";
@@ -34,7 +43,7 @@ export interface ThinkingPart {
 export interface ToolResultPart {
   type: "tool_result";
   toolCallId: string;
-  content: string | Array<TextPart | ImagePart>;
+  content: string | Array<TextPart | ImagePart | DocumentPart>;
   isError?: boolean;
 }
 

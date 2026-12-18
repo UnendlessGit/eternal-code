@@ -1,3 +1,4 @@
+import { FolderOpen } from "lucide-react";
 import { motion } from "motion/react";
 import { useMemo } from "react";
 import { NO_FOLDER } from "../../shared/api";
@@ -13,11 +14,20 @@ function Headline({ text }: { text: string }) {
   // Letters light up one after another, like a dot-matrix display.
   return (
     <h1 className="headline" aria-label={text}>
-      {[...text].map((ch, i) => (
-        <motion.span key={i} className="ch" aria-hidden="true" initial={{ opacity: 0, y: 4, filter: "blur(3px)" }} animate={{ opacity: 1, y: 0, filter: "blur(0px)" }} transition={{ delay: 0.05 + i * 0.014, duration: 0.22 }}>
-          {ch}
-        </motion.span>
-      ))}
+      {/* Words stay whole when the line wraps. */}
+      {text.split(" ").map((word, w, words) => {
+        const offset = words.slice(0, w).reduce((n, x) => n + x.length + 1, 0);
+        return (
+          <span key={w} className="word" aria-hidden="true">
+            {[...word].map((ch, i) => (
+              <motion.span key={i} className="ch" initial={{ opacity: 0, y: 4, filter: "blur(3px)" }} animate={{ opacity: 1, y: 0, filter: "blur(0px)" }} transition={{ delay: 0.05 + (offset + i) * 0.014, duration: 0.22 }}>
+                {ch}
+              </motion.span>
+            ))}
+            {w < words.length - 1 ? " " : ""}
+          </span>
+        );
+      })}
     </h1>
   );
 }
@@ -29,6 +39,7 @@ export function Home() {
   const [options, setOptions] = useComposerOptions();
   const headline = useMemo(() => HEADLINES[Math.floor(Math.random() * HEADLINES.length)]!, []);
   const recent = useMemo(() => allSessions(lists).filter((s) => !s.archived).slice(0, 5), [lists]);
+  const noProjects = useStore((st) => (st.app?.projects.length ?? 0) === 0);
   if (!app) return null;
   const chats = app.chatsDir;
   const where = (path: string) => (path.startsWith(chats + "/") ? "Chat" : (app.projects.find((p) => p.path === path)?.name ?? shortPath(path)));
@@ -51,6 +62,16 @@ export function Home() {
             onSubmit={(input, overrides) => void actions.start(projectPath, input, { ...options, ...overrides })}
           />
         </motion.div>
+        {noProjects && (
+          <motion.button className="start-project" onClick={() => void actions.openProject()} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.15 }}>
+            <FolderOpen size={16} strokeWidth={1.7} />
+            <span className="txt">
+              <b>Open a project</b>
+              <span>Pick a folder of code to work in. Without one, sessions are quick chats.</span>
+            </span>
+            <kbd className="key">⌘O</kbd>
+          </motion.button>
+        )}
         {recent.length > 0 && (
           <motion.div className="recent" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.2, duration: 0.2 }}>
             <div className="recent-head">

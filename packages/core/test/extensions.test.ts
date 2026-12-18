@@ -188,3 +188,50 @@ describe("skills", () => {
     }
   });
 });
+
+describe("subagents", () => {
+  it("adds the built-in explore subagent, on Haiku for Claude", async () => {
+    const { createAgent, FakeProvider } = await import("../src/index").then(async (m) => ({ ...m, FakeProvider: (await import("./helpers")).FakeProvider }));
+    const cwd = await (await import("./helpers")).tempDir();
+    const created = await createAgent({ cwd, provider: new FakeProvider([]), persist: false, checkpoints: false, skillSources: [] });
+    const explore = created.agents.find((a) => a.name === "explore");
+    expect(explore).toMatchObject({ readOnly: true, model: "claude-haiku-5-5" });
+  });
+
+  it("reads Claude Code's tool names and treats look-only subagents as read-only", async () => {
+    const { loadAgentDefinitions } = await import("../src/index");
+    const cwd = await (await import("./helpers")).tempDir();
+    const fs = await import("node:fs/promises");
+    await fs.mkdir(`${cwd}/.claude/agents`, { recursive: true });
+    await fs.writeFile(`${cwd}/.claude/agents/reviewer.md`, "---\nname: reviewer\ndescription: Reviews code\ntools: Read, Grep, Glob\n---\nReview it.");
+    await fs.writeFile(`${cwd}/.claude/agents/fixer.md`, "---\nname: fixer\ndescription: Fixes code\ntools: Read, Edit, Bash\n---\nFix it.");
+    const agents = await loadAgentDefinitions(cwd, { sources: ["claude"] });
+    expect(agents.find((a) => a.name === "reviewer")).toMatchObject({ tools: ["read_file", "grep", "glob"], readOnly: true });
+    expect(agents.find((a) => a.name === "fixer")).toMatchObject({ tools: ["read_file", "edit_file", "bash"] });
+    expect(agents.find((a) => a.name === "fixer")!.readOnly).toBeUndefined();
+  });
+
+  it("gives read-only subagents permissions that can't change anything", async () => {
+    const { PermissionManager, writeFileTool, bashTool } = await import("../src/index");
+    const parent = new PermissionManager({ mode: "full-auto" });
+    const child = parent.readOnlyCopy();
+    const signal = new AbortController().signal;
+    expect((await child.check(writeFileTool, { path: "a.txt", content: "x" }, "/work", signal)).allowed).toBe(false);
+    expect((await child.check(bashTool, { command: "rm -rf src" }, "/work", signal)).allowed).toBe(false);
+    expect((await child.check(bashTool, { command: "git log -3" }, "/work", signal)).allowed).toBe(true);
+  });
+});
+
+describe("custom commands", () => {
+  it("loads Claude Code's .claude/commands as slash commands, folders as prefixes", async () => {
+    const fs = await import("node:fs/promises");
+    const { loadSkills } = await import("../src/index");
+    const cwd = await (await import("./helpers")).tempDir();
+    await fs.mkdir(`${cwd}/.claude/commands/git`, { recursive: true });
+    await fs.writeFile(`${cwd}/.claude/commands/fix-issue.md`, "---\ndescription: Fix a GitHub issue\n---\nFix issue $ARGUMENTS.");
+    await fs.writeFile(`${cwd}/.claude/commands/git/commit.md`, "# Write a commit message\nLook at the diff.");
+    const skills = await loadSkills(cwd, { sources: ["claude"] });
+    expect(skills.find((s) => s.name === "fix-issue")).toMatchObject({ description: "Fix a GitHub issue", scope: "project" });
+    expect(skills.find((s) => s.name === "git:commit")).toMatchObject({ description: "Write a commit message" });
+  });
+});

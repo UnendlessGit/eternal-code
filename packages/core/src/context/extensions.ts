@@ -27,9 +27,41 @@ export interface AgentDefinition {
   model?: string;
   /** Tool names it may use; all of them when absent. */
   tools?: string[];
+  /** Can only look, never change anything: such subagents run side by side. */
+  readOnly?: boolean;
   file: string;
   source: SkillSource;
 }
+
+/** Claude Code's tool names, mapped to ours, for subagents written for it. */
+const OUR_TOOL_NAMES: Record<string, string> = {
+  Read: "read_file",
+  Edit: "edit_file",
+  MultiEdit: "edit_file",
+  Write: "write_file",
+  Bash: "bash",
+  Grep: "grep",
+  Glob: "glob",
+  LS: "glob",
+  WebFetch: "web_fetch",
+  WebSearch: "web_search",
+  TodoWrite: "todo_write",
+};
+const READ_ONLY_TOOLS = new Set(["read_file", "glob", "grep", "web_fetch", "web_search"]);
+
+/** Built in, like Claude Code's: a fast, read-only searcher that keeps file dumps out of the main context. */
+export const EXPLORE_AGENT: AgentDefinition = {
+  name: "explore",
+  description: "fast, read-only search of the codebase; returns findings with file paths and line numbers. Several can run at once",
+  instructions:
+    "You are a fast, thorough code searcher. Find what the brief asks for with glob, grep and read_file (read only the parts you need), " +
+    "and read-only shell commands like git log. You can't change anything. Reply with a concise report: what you found, with file paths and " +
+    "line numbers, and the key code quoted briefly. Say clearly if something wasn't found.",
+  tools: ["read_file", "glob", "grep", "bash", "web_fetch"],
+  readOnly: true,
+  file: "(built in)",
+  source: "eternal",
+};
 
 /** Reads `---` frontmatter of simple `key: value` lines (and `key: [a, b]` lists). */
 export function parseFrontmatter(text: string): { data: Record<string, string | string[]>; body: string } {
@@ -104,13 +136,13 @@ async function skillPlaces(cwd: string, sources: Set<SkillSource>): Promise<Plac
     if (sources.has(source)) for (const dir of dirs) places.push({ dir, source, scope });
   };
   // Project skills win over personal ones with the same name.
-  add("eternal", "project", path.join(cwd, ".eternal", "skills"));
-  add("claude", "project", path.join(cwd, ".claude", "skills"));
+  add("eternal", "project", path.join(cwd, ".eternal", "skills"), path.join(cwd, ".eternal", "commands"));
+  add("claude", "project", path.join(cwd, ".claude", "skills"), path.join(cwd, ".claude", "commands"));
   const chain = await projectChain(cwd);
   add("codex", "project", ...chain.map((dir) => path.join(dir, ".agents", "skills")));
   add("antigravity", "project", path.join(cwd, ".agents", "skills"), path.join(cwd, ".agent", "skills"));
-  add("eternal", "user", path.join(eternalHome(), "skills"));
-  add("claude", "user", path.join(home, ".claude", "skills"), ...(sources.has("claude") ? await claudePluginSkillDirs() : []));
+  add("eternal", "user", path.join(eternalHome(), "skills"), path.join(eternalHome(), "commands"));
+  add("claude", "user", path.join(home, ".claude", "skills"), path.join(home, ".claude", "commands"), ...(sources.has("claude") ? await claudePluginSkillDirs() : []));
   add("codex", "user", path.join(home, ".agents", "skills"), path.join(codexHome, "skills"), "/etc/codex/skills");
   add(
     "antigravity",
@@ -120,6 +152,26 @@ async function skillPlaces(cwd: string, sources: Set<SkillSource>): Promise<Plac
     path.join(home, ".gemini", "antigravity-cli", "skills"),
   );
   return places;
+}
+
+/** Command files in a commands folder: "review.md" → review, "git/commit.md" → git:commit (as Claude Code names them). */
+async function commandFiles(dir: string): Promise<Array<{ name: string; file: string }>> {
+  const out: Array<{ name: string; file: string }> = [];
+  const walk = async (folder: string, prefix: string, depth: number) => {
+    let entries: import("node:fs").Dirent[];
+    try {
+      entries = await fs.readdir(folder, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.name.startsWith(".")) continue;
+      if (entry.isDirectory() && depth < 2) await walk(path.join(folder, entry.name), `${prefix}${entry.name}:`, depth + 1);
+      else if (entry.isFile() && entry.name.endsWith(".md")) out.push({ name: prefix + entry.name.slice(0, -3), file: path.join(folder, entry.name) });
+    }
+  };
+  await walk(dir, "", 0);
+  return out;
 }
 
 /** Whether each tool seems to be on this computer (its home folder exists). */
@@ -158,6 +210,20 @@ export async function loadSkills(cwd: string, options?: ExtensionOptions): Promi
     try {
       entries = await fs.readdir(dir);
     } catch {
+      continue;
+    }
+    // Custom commands (Claude Code's .claude/commands): a Markdown file each, its name the command.
+    if (path.basename(dir) === "commands") {
+      for (const command of await commandFiles(dir)) {
+        if (found.has(command.name)) continue;
+        try {
+          const { data, body } = parseFrontmatter(await fs.readFile(command.file, "utf8"));
+          const description = str(data.description) || body.split("\n").find((l) => l.trim())?.trim().replace(/^#+\s*/, "") || "";
+          found.set(command.name, { name: command.name, description: description.slice(0, 600), file: command.file, source, scope });
+        } catch {
+          // Unreadable: skip it.
+        }
+      }
       continue;
     }
     for (const entry of entries.sort()) {
@@ -201,7 +267,11 @@ export async function loadAgentDefinitions(cwd: string, options?: ExtensionOptio
         const { data, body } = parseFrontmatter(await fs.readFile(file, "utf8"));
         const name = str(data.name) || entry.slice(0, -3);
         if (found.has(name)) continue;
-        const tools = data.tools ? (Array.isArray(data.tools) ? data.tools : String(data.tools).split(",").map((t) => t.trim())).filter(Boolean) : undefined;
+        // Claude Code names its tools differently (Read, Bash…): map them to ours.
+        const tools = data.tools
+          ? (Array.isArray(data.tools) ? data.tools : String(data.tools).split(",").map((t) => t.trim())).filter(Boolean).map((t) => OUR_TOOL_NAMES[t] ?? t)
+          : undefined;
+        const readOnly = str(data.readonly) === "true" || (!!tools?.length && tools.every((t) => READ_ONLY_TOOLS.has(t)));
         found.set(name, {
           name,
           description: str(data.description).slice(0, 400),
@@ -210,6 +280,7 @@ export async function loadAgentDefinitions(cwd: string, options?: ExtensionOptio
           ...(tools?.length ? { tools } : {}),
           file,
           source,
+          ...(readOnly ? { readOnly: true } : {}),
         });
       } catch {
         // Unreadable: skip.

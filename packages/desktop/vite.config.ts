@@ -6,6 +6,7 @@ export default defineConfig({
   base: "./",
   plugins: [react()],
   build: {
+    sourcemap: true,
     outDir: "dist/renderer",
     emptyOutDir: true,
     target: "esnext",

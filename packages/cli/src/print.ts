@@ -6,6 +6,18 @@ import { colorEnabled, createStyle } from "./terminal";
 export interface PrintOptions {
   /** Print the result as JSON instead of text. */
   json: boolean;
+  /** Print each step as a line of JSON as it happens, then the result. */
+  streamJson?: boolean;
+}
+
+/** Events too fine-grained for the JSON stream: the whole message and tool call follow them. */
+const PARTIAL = new Set(["text_delta", "thinking_delta", "tool_call_start", "tool_progress"]);
+
+function jsonLine(value: unknown): string {
+  return (
+    // A provider's own copy of a message ("native") is for replaying it, not for readers.
+    JSON.stringify(value, (key, v) => (key === "native" ? undefined : v instanceof Error ? { kind: (v as { kind?: string }).kind ?? "unknown", message: v.message } : v)) + "\n"
+  );
 }
 
 /**
@@ -18,7 +30,7 @@ export interface PrintOptions {
  */
 export async function runPrint(created: CreatedAgent, prompt: string, options: PrintOptions): Promise<number> {
   const { agent } = created;
-  const watching = !options.json && process.stdout.isTTY === true;
+  const watching = !options.json && !options.streamJson && process.stdout.isTTY === true;
   const terminal = watching ? process.stdout : process.stderr.isTTY ? process.stderr : undefined;
   const progress = terminal ?? devNull;
   const style = createStyle(terminal ? colorEnabled(terminal) : false);
@@ -41,6 +53,7 @@ export async function runPrint(created: CreatedAgent, prompt: string, options: P
         break;
       }
       renderer.handle(next.value);
+      if (options.streamJson && !PARTIAL.has(next.value.type) && next.value.type !== "done") process.stdout.write(jsonLine(next.value));
     }
   } finally {
     process.off("SIGINT", onSignal);
@@ -48,7 +61,21 @@ export async function runPrint(created: CreatedAgent, prompt: string, options: P
   }
   await agent.session?.flush();
 
-  if (options.json) {
+  if (options.streamJson) {
+    process.stdout.write(
+      jsonLine({
+        type: "result",
+        status: result.status,
+        text: result.text,
+        turns: result.turns,
+        usage: result.usage,
+        costUsd: result.costUsd,
+        durationMs: Date.now() - started,
+        sessionId: agent.session?.id,
+        ...(result.error ? { error: { kind: result.error.kind, message: result.error.message } } : {}),
+      }),
+    );
+  } else if (options.json) {
     process.stdout.write(
       JSON.stringify(
         {

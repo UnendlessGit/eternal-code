@@ -294,7 +294,8 @@ export function MenuItem({
       </span>
       <span className="mi-right">
         {right}
-        {checked ? <Check size={15} className="mi-check" /> : shortcut && !submenu ? <span>{shortcut}</span> : null}
+        {checked && <Check size={15} className="mi-check" />}
+        {shortcut && !submenu && <span className="mi-key">{shortcut}</span>}
         {submenu && <ChevronRight size={14} />}
       </span>
     </button>

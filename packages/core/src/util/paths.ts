@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -7,6 +8,25 @@ export function resolvePath(cwd: string, input: string): string {
   if (p === "~") p = os.homedir();
   else if (p.startsWith("~/") || p.startsWith("~\\")) p = path.join(os.homedir(), p.slice(2));
   return path.resolve(cwd, p);
+}
+
+/**
+ * Where a path really leads, following symlinks (for a path that doesn't exist yet, its nearest existing
+ * folder's real location plus the rest), so a link can't make an outside file look inside the project.
+ */
+export function realPath(p: string): string {
+  let current = path.resolve(p);
+  const rest: string[] = [];
+  for (;;) {
+    try {
+      return path.join(realpathSync(current), ...rest.reverse());
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return path.resolve(p);
+      rest.push(path.basename(current));
+      current = parent;
+    }
+  }
 }
 
 /** True when `target` is `root` itself or inside it. Both must be absolute. */
