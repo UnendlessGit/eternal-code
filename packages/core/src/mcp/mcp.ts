@@ -216,7 +216,7 @@ export class McpManager {
 
   constructor(
     private readonly cwd: string | null,
-    private readonly clientInfo = { name: "eternal-code", version: "0.2.0" },
+    private readonly clientInfo = { name: "eternal-code", version: "0.2.1" },
   ) {}
 
   /** Reads the config and connects to every enabled, approved server (in parallel). */

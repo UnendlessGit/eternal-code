@@ -1,6 +1,6 @@
 {
   "name": "@eternal-code/core",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "The Eternal Code engine: agent loop, model providers, tools, permissions and sessions, with no user interface.",
   "license": "Apache-2.0",

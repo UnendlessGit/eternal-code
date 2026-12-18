@@ -69,7 +69,7 @@ export function createMockApi(): EternalApi {
   ];
   const chatsDir = "/Users/you/.eternal/chats";
   const state: AppState = {
-    version: "0.2.0",
+    version: "0.2.1",
     userName: "Eternless",
     settings: { ...DEFAULT_SETTINGS },
     projects,
