@@ -143,7 +143,7 @@ export function runCommand(command: string, options: RunCommandOptions): Promise
     try {
       child = spawn(shell, args, {
         cwd: options.cwd,
-        env: {
+        env: system.env({
           ...process.env,
           ...options.env,
           ETERNAL_CODE: "1",
@@ -155,7 +155,7 @@ export function runCommand(command: string, options: RunCommandOptions): Promise
           GIT_TERMINAL_PROMPT: "0",
           // Print as it happens, so logs (and a dev server's address) show up live.
           PYTHONUNBUFFERED: "1",
-        },
+        }),
         stdio: ["ignore", "pipe", "pipe"],
         ...system.options,
         detached: !isWindows,

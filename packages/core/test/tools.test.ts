@@ -143,9 +143,12 @@ describe("bash", () => {
   it("runs in the working directory and streams progress", async () => {
     const cwd = await tempDir();
     const ctx = toolContext(cwd);
-    const result = await run(bashTool, { command: "pwd" }, ctx);
-    expect(String(result.content).trim()).toBe(cwd);
-    expect(ctx.output.join("")).toContain(cwd);
+    // Git Bash's pwd says /c/Users/...; -W gives the Windows form (with forward slashes).
+    const windows = process.platform === "win32";
+    const result = await run(bashTool, { command: windows ? "pwd -W" : "pwd" }, ctx);
+    const expected = windows ? cwd.replace(/\\/g, "/") : cwd;
+    expect(String(result.content).trim()).toBe(expected);
+    expect(ctx.output.join("")).toContain(expected);
   });
 
   it("stops commands that run too long, with everything they started", async () => {
@@ -200,7 +203,7 @@ describe("glob and grep", () => {
     expect(files).toEqual(["src/app.ts", "src/lib/util.ts"]);
 
     const deps = await run(globTool, { pattern: "node_modules/**/*.js" }, toolContext(cwd));
-    expect(deps.content).toBe(path.join("node_modules", "pkg", "index.js"));
+    expect(deps.content).toBe("node_modules/pkg/index.js");
   });
 
   it("grep lists files, shows lines and counts", async () => {
@@ -225,7 +228,7 @@ describe("glob and grep", () => {
     const cwd = await project();
     await fs.writeFile(path.join(cwd, "src/lib/trace.log"), "TODO hidden\n");
     const result = await run(grepTool, { pattern: "TODO", path: "src/lib" }, toolContext(cwd));
-    expect(result.content).toBe(path.join("src", "lib", "util.ts"));
+    expect(result.content).toBe("src/lib/util.ts");
   });
 });
 
