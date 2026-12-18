@@ -157,10 +157,9 @@ export function runCommand(command: string, options: RunCommandOptions): Promise
           PYTHONUNBUFFERED: "1",
         }),
         stdio: ["ignore", "pipe", "pipe"],
+        // The shell's own options: windowsVerbatimArguments only for cmd, which reads its command line itself.
         ...system.options,
         detached: !isWindows,
-        windowsHide: true,
-        windowsVerbatimArguments: isWindows,
       });
     } catch (error) {
       reject(error);
