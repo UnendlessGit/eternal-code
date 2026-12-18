@@ -7,7 +7,7 @@
  * A hook gets a JSON description of the moment on standard input. Exit code 2 blocks (its stderr goes to
  * the model); exit 0 may print JSON to allow, deny or ask about a tool, add context, or keep the agent going.
  */
-import { spawn } from "node:child_process";
+import { killProcessTree, spawnShell } from "../util/shell";
 import path from "node:path";
 import { z } from "zod";
 
@@ -225,26 +225,19 @@ interface HookRun {
 
 function runHook(command: string, input: string, cwd: string, timeoutS: number, signal?: AbortSignal): Promise<HookRun> {
   return new Promise((resolve) => {
-    const child = spawn("/bin/sh", ["-c", command], {
+    const child = spawnShell(command, {
       cwd,
       // CLAUDE_PROJECT_DIR too, since scripts written for Claude Code use it.
       env: { ...process.env, ETERNAL_PROJECT_DIR: cwd, CLAUDE_PROJECT_DIR: cwd },
       stdio: ["pipe", "pipe", "pipe"],
-      detached: true,
     });
     let stdout = "";
     let stderr = "";
     let timedOut = false;
     const cap = (text: string, more: string) => (text.length > 200_000 ? text : text + more);
-    child.stdout.on("data", (d: Buffer) => (stdout = cap(stdout, d.toString())));
-    child.stderr.on("data", (d: Buffer) => (stderr = cap(stderr, d.toString())));
-    const kill = () => {
-      try {
-        if (child.pid) process.kill(-child.pid, "SIGKILL");
-      } catch {
-        child.kill("SIGKILL");
-      }
-    };
+    child.stdout!.on("data", (d: Buffer) => (stdout = cap(stdout, d.toString())));
+    child.stderr!.on("data", (d: Buffer) => (stderr = cap(stderr, d.toString())));
+    const kill = () => killProcessTree(child, "SIGKILL");
     // setTimeout can't wait longer than ~24 days; hooks get at most 10 minutes.
     const timer = setTimeout(() => {
       timedOut = true;
@@ -263,10 +256,10 @@ function runHook(command: string, input: string, cwd: string, timeoutS: number, 
       signal?.removeEventListener("abort", onAbort);
       setTimeout(() => resolve({ code: timedOut ? 1 : (code ?? 1), stdout, stderr, timedOut }), 30);
     });
-    child.stdin.on("error", () => {
+    child.stdin!.on("error", () => {
       // The hook didn't read its input: fine.
     });
-    child.stdin.end(input);
+    child.stdin!.end(input);
   });
 }
 

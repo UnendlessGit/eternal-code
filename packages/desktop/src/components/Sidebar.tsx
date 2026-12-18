@@ -34,6 +34,7 @@ import { timeAgo } from "../format";
 import { actions, allSessions, store, useStore } from "../store";
 import { Menu, MenuItem, MenuSeparator, useMenu } from "./Menu";
 import { PatternBackground, StatusDot } from "./ui";
+import { isMac, keyLabel } from "../keys";
 
 const EMPTY_LISTS: Record<string, SessionSummary[]> = {};
 const PAGE = 6;
@@ -53,7 +54,7 @@ function SessionMenu({ session, onRename, open, onClose }: { session: SessionSum
             {editors.filter((e) => e.id !== "xcode").map((e) => (
               <MenuItem key={e.id} icon={<Code2 size={15} strokeWidth={1.7} />} label={e.name} onSelect={() => void api.openFolderIn(session.projectPath, e.id)} />
             ))}
-            <MenuItem icon={<FolderOpen size={15} strokeWidth={1.7} />} label="Finder" onSelect={() => api.revealInFinder(session.projectPath)} />
+            <MenuItem icon={<FolderOpen size={15} strokeWidth={1.7} />} label={isMac ? "Finder" : "File Explorer"} onSelect={() => api.revealInFinder(session.projectPath)} />
             <MenuItem
               icon={<SquareTerminal size={15} strokeWidth={1.7} />}
               label="Terminal"
@@ -222,7 +223,7 @@ function GroupMenu({ group, open, onClose }: { group: GroupInfo; open: boolean; 
           {editors.filter((e) => e.id !== "xcode").slice(0, 2).map((e) => (
             <MenuItem key={e.id} icon={<Code2 size={15} strokeWidth={1.7} />} label={`Open in ${e.name}`} onSelect={() => void api.openFolderIn(group.path!, e.id)} />
           ))}
-          <MenuItem icon={<FolderOpen size={15} strokeWidth={1.7} />} label="Show in Finder" onSelect={() => api.revealInFinder(group.path!)} />
+          <MenuItem icon={<FolderOpen size={15} strokeWidth={1.7} />} label={isMac ? "Show in Finder" : "Show in File Explorer"} onSelect={() => api.revealInFinder(group.path!)} />
           <MenuSeparator />
           <MenuItem icon={<X size={15} strokeWidth={1.7} />} label="Remove from sidebar" onSelect={() => void api.removeProject(group.path!)} />
         </>
@@ -354,7 +355,7 @@ export function Sidebar() {
     <motion.nav className="sidebar" aria-label="Projects and sessions" initial={{ x: -16, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: -16, opacity: 0 }} transition={{ type: "spring", stiffness: 700, damping: 50 }}>
       <PatternBackground level="subtle" style={{ left: -60, top: -20, width: 820 }} />
       <div className="sidebar-head drag">
-        <button className="icon-btn" aria-label="Hide sidebar" title="Hide sidebar (⌘B)" onClick={() => store.set({ sidebarOpen: false })}>
+        <button className="icon-btn" aria-label="Hide sidebar" title={keyLabel("Hide sidebar (⌘B)")} onClick={() => store.set({ sidebarOpen: false })}>
           <PanelLeftClose size={17} strokeWidth={1.6} />
         </button>
       </div>
@@ -366,12 +367,12 @@ export function Sidebar() {
         <button className="side-item" onClick={() => actions.goHome()}>
           <Plus size={16} strokeWidth={1.8} />
           New session
-          <kbd className="key">⌘N</kbd>
+          <kbd className="key">{keyLabel("⌘N")}</kbd>
         </button>
         <button className="side-item" onClick={() => store.set({ paletteOpen: true })}>
           <Search size={16} strokeWidth={1.8} />
           Search
-          <kbd className="key">⌘K</kbd>
+          <kbd className="key">{keyLabel("⌘K")}</kbd>
         </button>
         <button className="side-item" onClick={() => actions.openSettings("skills")}>
           <BookOpen size={16} strokeWidth={1.8} />
@@ -411,7 +412,7 @@ export function Sidebar() {
           </Menu>
         </span>
       </div>
-      <button className="profile" onClick={() => actions.openSettings("general")} title="Settings (⌘,)" aria-label="Settings">
+      <button className="profile" onClick={() => actions.openSettings("general")} title={keyLabel("Settings (⌘,)")} aria-label="Settings">
         <span className="avatar">{app.userName.charAt(0).toUpperCase()}</span>
         <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
           <span style={{ fontSize: 13.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{app.userName}</span>

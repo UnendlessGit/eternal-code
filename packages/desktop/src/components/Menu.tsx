@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { keyLabel } from "../keys";
 
 type Place = "top-start" | "top-end" | "bottom-start" | "bottom-end";
 
@@ -293,7 +294,7 @@ export function MenuItem({
         {desc && <span className="mi-desc">{desc}</span>}
       </span>
       <span className="mi-right">
-        {right}
+        {typeof right === "string" ? keyLabel(right) : right}
         {checked && <Check size={15} className="mi-check" />}
         {shortcut && !submenu && <span className="mi-key">{shortcut}</span>}
         {submenu && <ChevronRight size={14} />}

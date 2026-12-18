@@ -80,6 +80,15 @@ code, pre, kbd, .mono, .diff, .xterm { font-variant-ligatures: none; font-featur
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
 .topbar { height: 50px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 20px; border-bottom: var(--hair) solid var(--line); position: relative; z-index: 3; }
 .topbar.no-sidebar { padding-left: 92px; }
+/* Windows and Linux: no traffic lights; the system's window buttons cover the top right (Window Controls Overlay). */
+:root[data-platform="other"] { --controls: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 140px))); }
+:root[data-platform="other"] .topbar.no-sidebar { padding-left: 20px; }
+:root[data-platform="other"] .sidebar-head { padding-left: 10px; }
+:root[data-platform="other"] .app:not(.panel-open) .topbar,
+:root[data-platform="other"] .app[data-panel-side="left"] .topbar,
+:root[data-platform="other"] .app:not([data-panel-side="left"]) .panel .tabs { padding-right: calc(var(--controls) + 8px); }
+/* Keep Settings' close button clear of the window buttons. */
+:root[data-platform="other"] .settings-modal { height: min(760px, calc(100vh - 116px)); }
 .topbar-title { font-size: 13.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 
 /* ---------- buttons ---------- */

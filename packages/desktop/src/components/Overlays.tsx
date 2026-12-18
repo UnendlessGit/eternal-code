@@ -33,6 +33,7 @@ import { api } from "../api";
 import { timeAgo } from "../format";
 import { actions, allSessions, store, toast, useStore } from "../store";
 import { KeyCaps, SHORTCUTS } from "./Shortcuts";
+import { keyLabel } from "../keys";
 
 interface Entry {
   id: string;
@@ -148,7 +149,7 @@ function PaletteBody() {
                 <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{e.label}</span>
                 <span className="mi-right">
                   {e.hint}
-                  {e.key && <kbd className="key">{e.key}</kbd>}
+                  {e.key && <kbd className="key">{keyLabel(e.key)}</kbd>}
                 </span>
               </button>
               </Fragment>

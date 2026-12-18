@@ -329,7 +329,10 @@ function registerIpc(): void {
   ipcMain.handle("settings:update", async (_e, patch: Partial<AppSettings>) => {
     store.state.settings = { ...store.state.settings, ...patch };
     await store.save();
-    if (patch.zoom && win) win.webContents.setZoomFactor(patch.zoom);
+    if (patch.zoom && win) {
+      win.webContents.setZoomFactor(patch.zoom);
+      if (process.platform !== "darwin") win.setTitleBarOverlay(titleBarOverlay(patch.zoom));
+    }
     broadcast();
     if (patch.local) void refreshLocal();
     if (patch.sandbox) sessions.applySandbox();
@@ -908,6 +911,11 @@ function rememberFrame(window: BrowserWindow): void {
   window.on("close", () => (clearTimeout(timer), save()));
 }
 
+/** Windows and Linux: the system's window buttons, as tall as the app's 50 px top bar at the current zoom. */
+function titleBarOverlay(zoom: number): { color: string; symbolColor: string; height: number } {
+  return { color: "#00000000", symbolColor: "#d8d8dc", height: Math.round(50 * zoom) };
+}
+
 function createWindow(): void {
   const frame = savedFrame();
   win = new BrowserWindow({
@@ -917,8 +925,10 @@ function createWindow(): void {
     show: false,
     backgroundColor: "#000000",
     title: "Eternal Code",
-    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
-    trafficLightPosition: { x: 20, y: 19 },
+    // The app draws its own top bar: on a Mac the traffic lights sit in it, elsewhere the system's window buttons do.
+    ...(process.platform === "darwin"
+      ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 20, y: 19 } }
+      : { titleBarStyle: "hidden" as const, titleBarOverlay: titleBarOverlay(store.state.settings.zoom || 1) }),
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,

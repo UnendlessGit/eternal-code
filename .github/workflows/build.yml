@@ -1,0 +1,58 @@
+# Tests, builds and launches the desktop app on Windows and macOS. A published release gets the installers attached.
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Typecheck and test
+        run: npm run check
+      - name: Build the app
+        run: npm run dist
+        working-directory: packages/desktop
+      - name: Launch and use the app
+        run: node test/smoke.mjs
+        working-directory: packages/desktop
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots-${{ runner.os }}
+          path: packages/desktop/test/smoke-shots
+      - name: Keep the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ runner.os }}
+          path: |
+            packages/desktop/release/*.dmg
+            packages/desktop/release/*.exe
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        shell: bash
+        run: |
+          shopt -s nullglob
+          files=(packages/desktop/release/*.dmg packages/desktop/release/*.exe)
+          gh release upload "${{ github.event.release.tag_name }}" "${files[@]}" --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}

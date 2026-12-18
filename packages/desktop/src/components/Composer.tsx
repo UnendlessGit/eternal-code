@@ -45,6 +45,7 @@ import { actions, mcpProject, store, toast, useStore } from "../store";
 import { Markdown } from "./Content";
 import { DotLoader } from "./ui";
 import { Menu, MenuItem, MenuLabel, MenuNote, MenuSeparator, Select, useMenu } from "./Menu";
+import { keyLabel } from "../keys";
 
 export const MODES: Array<{ value: PermissionMode; label: string; short: string; desc: string; icon: typeof Shield }> = [
   { value: "ask", label: "Ask before changes", short: "Ask", desc: "Asks before editing files or running commands", icon: Shield },
@@ -148,7 +149,7 @@ export function ModelMenu({ options, onChange, place = "top-end" }: { options: S
   const effortText = effortName(current, options.effort);
   return (
     <span className="anchor">
-      <button className="chip" {...menu.trigger} title="Model and effort (⇧⌘K)">
+      <button className="chip" {...menu.trigger} title={keyLabel("Model and effort (⇧⌘K)")}>
         <span className="t">{current?.name ?? options.model}</span>
         {effortText && <span className="sub">{effortText}</span>}
         <ChevronDown size={13} />
@@ -249,7 +250,7 @@ function ModeChip({ mode, onChange }: { mode: PermissionMode; onChange: (m: Perm
   const Icon = current.icon;
   return (
     <span className="anchor">
-      <button className={`chip${mode === "full-auto" ? " warn" : ""}`} {...menu.trigger} title="Permission mode (⇧Tab in the message box, or ⇧⌘M)">
+      <button className={`chip${mode === "full-auto" ? " warn" : ""}`} {...menu.trigger} title={keyLabel("Permission mode (⇧Tab in the message box, or ⇧⌘M)")}>
         <Icon size={14} strokeWidth={1.8} />
         <span className="t">{current.short}</span>
         <ChevronDown size={13} />

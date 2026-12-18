@@ -7,6 +7,7 @@ import { shortPath, timeAgo } from "../format";
 import { actions, allSessions, useStore } from "../store";
 import { Composer, useComposerOptions } from "./Composer";
 import { PatternBackground, StatusDot } from "./ui";
+import { keyLabel } from "../keys";
 
 const HEADLINES = ["What are we building?", "What should we make?", "Where do we start?", "What's next?"];
 
@@ -69,7 +70,7 @@ export function Home() {
               <b>Open a project</b>
               <span>Pick a folder of code to work in. Without one, sessions are quick chats.</span>
             </span>
-            <kbd className="key">⌘O</kbd>
+            <kbd className="key">{keyLabel("⌘O")}</kbd>
           </motion.button>
         )}
         {recent.length > 0 && (

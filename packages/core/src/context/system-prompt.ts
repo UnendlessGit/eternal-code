@@ -107,7 +107,7 @@ export function buildSystemPrompt({ environment, instructions, toolNames, skills
   const env = [
     `Working directory: ${environment.cwd}`,
     `Platform: ${environment.platform} (${environment.osVersion})`,
-    `Shell for the bash tool: ${environment.shell}`,
+    `Shell for the bash tool: ${environment.shell}${shellNote(environment)}`,
     `Today's date: ${environment.date}`,
   ];
   if (environment.git) {
@@ -192,4 +192,12 @@ function skillList(skills: Array<{ name: string; description: string }>): string
 function shortName(file: string, cwd: string): string {
   const relative = path.relative(cwd, file);
   return relative && !relative.startsWith("..") ? relative : file;
+}
+
+/** On Windows the bash tool runs Git Bash or, without Git, cmd: say which syntax works. */
+function shellNote(environment: Environment): string {
+  if (environment.platform !== "win32") return "";
+  return environment.shell === "cmd"
+    ? " (Windows cmd.exe: use cmd syntax, not bash; Git isn't installed)"
+    : " (Git Bash on Windows: Unix syntax works; Windows paths can be written C:/like/this)";
 }

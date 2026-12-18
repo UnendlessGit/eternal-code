@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import fs from "node:fs/promises";
+import { systemShell } from "../util/shell";
 
 export interface Environment {
   cwd: string;
@@ -17,7 +18,7 @@ export async function detectEnvironment(cwd: string, now = new Date()): Promise<
     cwd,
     platform: process.platform,
     osVersion: `${os.type()} ${os.release()}`,
-    shell: process.platform === "win32" ? process.env.ComSpec || "cmd.exe" : "bash",
+    shell: systemShell().name,
     date: now.toISOString().slice(0, 10),
   };
   const root = await findGitRoot(cwd);

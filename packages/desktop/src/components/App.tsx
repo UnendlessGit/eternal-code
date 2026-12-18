@@ -8,6 +8,7 @@ import { NoticeDialogView, Palette, PromptDialog, ShortcutsSheet, SignIn, Toasts
 import { PanelButtons, SessionScreen, ShowSidebar } from "./SessionScreen";
 import { SidePanel } from "./SidePanel";
 import { Sidebar } from "./Sidebar";
+import { modHeld } from "../keys";
 
 export function runCommand(command: string) {
   const s = store.get();
@@ -95,7 +96,7 @@ function useShortcuts() {
         return;
       }
       // ⌘1–9: the sessions in the sidebar, top to bottom. ⌃Tab: back to the session before this one.
-      if (e.metaKey && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key)) {
+      if (modHeld(e) && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key)) {
         const rows = [...document.querySelectorAll<HTMLElement>(".sidebar [data-session-id]")];
         const row = rows[Number(e.key) - 1];
         if (row) {

@@ -38,9 +38,9 @@ export class Terminals {
 
   start(cwd: string, cols: number, rows: number): string {
     const pty = this.#load();
-    const shell = process.platform === "win32" ? process.env.ComSpec || "powershell.exe" : process.env.SHELL || "/bin/zsh";
+    const [shell, args] = process.platform === "win32" ? windowsShell() : [process.env.SHELL || "/bin/zsh", ["-l"]];
     const id = randomUUID();
-    const term = pty.spawn(shell, process.platform === "win32" ? [] : ["-l"], {
+    const term = pty.spawn(shell, args, {
       name: "xterm-256color",
       cols: Math.max(20, cols),
       rows: Math.max(5, rows),
@@ -77,4 +77,11 @@ export class Terminals {
   killAll(): void {
     for (const id of [...this.#ptys.keys()]) this.kill(id);
   }
+}
+
+/** PowerShell, as Windows Terminal opens: PowerShell 7 when it's installed, else the one built into Windows. */
+function windowsShell(): [string, string[]] {
+  const pwsh = process.env.ProgramFiles && path.join(process.env.ProgramFiles, "PowerShell", "7", "pwsh.exe");
+  if (pwsh && existsSync(pwsh)) return [pwsh, ["-NoLogo"]];
+  return ["powershell.exe", ["-NoLogo"]];
 }

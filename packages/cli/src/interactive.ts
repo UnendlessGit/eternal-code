@@ -18,6 +18,8 @@ import {
   titleOf,
   type Message,
   resolvePath,
+  killProcessTree,
+  spawnShell,
 } from "@eternal-code/core";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -488,24 +490,22 @@ async function runShellCommand(command: string, cwd: string, signal: AbortSignal
   };
   const code = await new Promise<number | string>((resolve) => {
     // Its own process group, so Ctrl+C stops the whole pipeline (`tail -f log | grep x`), not just the shell.
-    const child = spawn(process.env.SHELL || "/bin/sh", ["-c", command], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true });
-    const stop = () => {
-      try {
-        if (child.pid) process.kill(-child.pid, "SIGTERM");
-      } catch {
-        // Already gone.
-      }
-    };
+    // The user's own shell off Windows; on Windows, Git Bash or cmd, as the agent's commands use.
+    const child =
+      process.platform === "win32"
+        ? spawnShell(command, { cwd, stdio: ["ignore", "pipe", "pipe"] })
+        : spawn(process.env.SHELL || "/bin/sh", ["-c", command], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true });
+    const stop = () => killProcessTree(child);
     signal.addEventListener("abort", stop, { once: true });
-    child.stdout.on("data", keep);
-    child.stderr.on("data", keep);
+    child.stdout!.on("data", keep);
+    child.stderr!.on("data", keep);
     let finished = false;
     const done = (result: number | string) => {
       if (finished) return;
       finished = true;
       signal.removeEventListener("abort", stop);
-      child.stdout.off("data", keep);
-      child.stderr.off("data", keep);
+      child.stdout!.off("data", keep);
+      child.stderr!.off("data", keep);
       resolve(signal.aborted ? "interrupted" : result);
     };
     child.on("error", (error) => done(error.message));

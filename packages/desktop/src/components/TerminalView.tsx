@@ -4,6 +4,7 @@ import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { store } from "../store";
+import { isMac, keyLabel, modHeld } from "../keys";
 
 // The terminal emulator loads the first time a terminal is shown, not with the app.
 
@@ -99,10 +100,21 @@ export default function TerminalView({ termKey }: { termKey: string }) {
     host.current?.appendChild(entry.el);
     const selection = entry.term.onSelectionChange(() => setSelected(entry.term.hasSelection() && entry.term.getSelection().trim().length > 0));
     entry.term.attachCustomKeyEventHandler((e) => {
-      if (e.type === "keydown" && e.metaKey && !e.shiftKey && e.key.toLowerCase() === "l" && entry.term.hasSelection()) {
+      if (e.type === "keydown" && modHeld(e) && !e.shiftKey && e.key.toLowerCase() === "l" && entry.term.hasSelection()) {
         addToChat(entry.term.getSelection());
         entry.term.clearSelection();
         return false;
+      }
+      // Off a Mac, Ctrl+C copies when text is selected (as in Windows Terminal) and stops the program otherwise;
+      // Ctrl+V is left to the browser's paste, so it isn't also sent to the program as ^V.
+      if (!isMac && e.type === "keydown" && e.ctrlKey && !e.shiftKey && !e.altKey) {
+        const key = e.key.toLowerCase();
+        if (key === "c" && entry.term.hasSelection()) {
+          void navigator.clipboard.writeText(entry.term.getSelection());
+          entry.term.clearSelection();
+          return false;
+        }
+        if (key === "v") return false;
       }
       return true;
     });
@@ -139,9 +151,9 @@ export default function TerminalView({ termKey }: { termKey: string }) {
             addToChat(entry.term.getSelection());
             entry.term.clearSelection();
           }}
-          title="Put the selected text in the message box (⌘L)"
+          title={keyLabel("Put the selected text in the message box (⌘L)")}
         >
-          Add to chat <kbd className="key">⌘L</kbd>
+          Add to chat <kbd className="key">{keyLabel("⌘L")}</kbd>
         </button>
       )}
     </div>

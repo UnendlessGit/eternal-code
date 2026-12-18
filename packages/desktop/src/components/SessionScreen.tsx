@@ -6,6 +6,7 @@ import { actions, store, useStore, type PanelTab } from "../store";
 import { Composer } from "./Composer";
 import { Timeline } from "./Timeline";
 import { DotLoader, RollingNumber } from "./ui";
+import { keyLabel } from "../keys";
 
 const STATUS_TEXT = { working: "Working", needs_you: "Needs you", error: "Error", idle: "" } as const;
 
@@ -15,7 +16,7 @@ export function PanelButtons({ projectPath }: { projectPath: string | undefined 
   const changes = useStore((s) => (projectPath ? s.changes[projectPath] : undefined));
   const count = changes?.files.length ?? 0;
   const btn = (tab: PanelTab, label: string, Icon: typeof FileDiff, key: string) => (
-    <button className={`icon-btn${panel.open && panel.tab === tab ? " on" : ""}`} aria-label={label} aria-pressed={panel.open && panel.tab === tab} title={`${label} (${key})`} onClick={() => actions.togglePanel(tab)}>
+    <button className={`icon-btn${panel.open && panel.tab === tab ? " on" : ""}`} aria-label={label} aria-pressed={panel.open && panel.tab === tab} title={keyLabel(`${label} (${key})`)} onClick={() => actions.togglePanel(tab)}>
       <Icon size={17} strokeWidth={1.6} />
       {tab === "changes" && count > 0 && <span className="badge">{count > 99 ? "99+" : count}</span>}
     </button>
@@ -34,7 +35,7 @@ export function ShowSidebar() {
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   if (sidebarOpen) return null;
   return (
-    <button className="icon-btn" aria-label="Show sidebar" title="Show sidebar (⌘B)" onClick={() => store.set({ sidebarOpen: true })}>
+    <button className="icon-btn" aria-label="Show sidebar" title={keyLabel("Show sidebar (⌘B)")} onClick={() => store.set({ sidebarOpen: true })}>
       <PanelLeftOpen size={17} strokeWidth={1.6} />
     </button>
   );

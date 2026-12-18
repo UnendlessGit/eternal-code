@@ -11,7 +11,7 @@
     "build": "node scripts/build.mjs",
     "start": "node scripts/build.mjs && electron .",
     "preview": "vite --config vite.config.ts --mode preview",
-    "dist": "node scripts/build.mjs && electron-builder --mac dir"
+    "dist": "node scripts/build.mjs && electron-builder --publish never"
   },
   "dependencies": {
     "node-pty": "^1.1.0"
@@ -38,6 +38,7 @@
     "marked": "^18.4.2",
     "motion": "^15.0.3",
     "picomatch": "^4.0.7",
+    "playwright-core": "^1.66.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "vite": "^8.4.4",
@@ -64,12 +65,39 @@
       "icon": "build/icon.icns",
       "target": [
         {
-          "target": "dir"
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
         }
       ],
       "identity": null,
       "darkModeSupport": true
     },
-    "electronVersion": "45.8.1"
+    "electronVersion": "45.8.1",
+    "artifactName": "Eternal-Code-${version}-${os}-${arch}.${ext}",
+    "dmg": {
+      "title": "Eternal Code ${version}",
+      "writeUpdateInfo": false
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "signAndEditExecutable": true
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "shortcutName": "Eternal Code",
+      "uninstallDisplayName": "Eternal Code",
+      "differentialPackage": false
+    }
   }
 }

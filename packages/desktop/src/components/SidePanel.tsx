@@ -43,6 +43,7 @@ import { DiffView } from "./Content";
 import { effortLabel, latestTodo, MODES } from "./Composer";
 import { Collapse, PatternBackground, RollingNumber } from "./ui";
 import { Select } from "./Menu";
+import { keyLabel } from "../keys";
 
 const TABS: Array<{ id: PanelTab; label: string }> = [
   { id: "changes", label: "Changes" },
@@ -636,7 +637,7 @@ function GoalEditor({ session }: { session: SessionView | undefined }) {
         <button className="icon-btn sm" aria-label="Undo changes" title="Undo changes" disabled={draft === goal.text} onClick={() => setDraft(goal.text)}>
           <Undo2 size={14} />
         </button>
-        <button className="btn small primary" disabled={!changed || saving} onClick={() => void save()} title="Save (⌘↵)">
+        <button className="btn small primary" disabled={!changed || saving} onClick={() => void save()} title={keyLabel("Save (⌘↵)")}>
           Save
         </button>
       </div>

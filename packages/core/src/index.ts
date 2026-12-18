@@ -112,3 +112,4 @@ export * from "./types";
 export { GOAL_NOTES, INIT_PROMPT, MAX_GOAL_ROUNDS, REVIEW_PROMPT } from "./context/prompts";
 export { MEMORY_LIMIT, memoryFile, memoryProblem, memoryTool, readMemory, writeMemory, type MemoryScope } from "./context/memory";
 export { contextBreakdown, type ContextBreakdown, type ContextKind } from "./context/breakdown";
+export { killProcessTree, spawnShell, systemShell, type Shell } from "./util/shell";

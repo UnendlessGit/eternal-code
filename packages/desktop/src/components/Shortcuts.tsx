@@ -1,3 +1,5 @@
+import { keyCaps } from "../keys";
+
 /** Every keyboard shortcut, for Settings and the shortcuts sheet. */
 export const SHORTCUTS: Array<[string, Array<[string, string[]]>]> = [
   ["General", [["New session", ["⌘", "N"]], ["Search", ["⌘", "K"]], ["Open project", ["⌘", "O"]], ["Settings", ["⌘", ","]], ["Keyboard shortcuts", ["⌘", "/"]]]],
@@ -10,7 +12,7 @@ export const SHORTCUTS: Array<[string, Array<[string, string[]]>]> = [
 export function KeyCaps({ keys }: { keys: string[] }) {
   return (
     <span className="keycap">
-      {keys.map((k, i) => (k === "–" ? <span key={i} className="faint">–</span> : <kbd key={i}>{k}</kbd>))}
+      {keyCaps(keys).map((k, i) => (k === "–" ? <span key={i} className="faint">–</span> : <kbd key={i}>{k}</kbd>))}
     </span>
   );
 }

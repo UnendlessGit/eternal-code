@@ -1,10 +1,11 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { createWriteStream, existsSync, mkdirSync, type WriteStream } from "node:fs";
+import { createWriteStream, mkdirSync, type WriteStream } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { ToolError } from "../errors";
 import { looksSandboxBlocked, sandboxCommand, type SandboxSettings } from "../sandbox/sandbox";
+import { killProcessTree, systemShell } from "../util/shell";
 import { truncateMiddle } from "../util/text";
 import { defineTool } from "./tool";
 
@@ -133,9 +134,8 @@ export function runCommand(command: string, options: RunCommandOptions): Promise
     return Promise.resolve({ output: "", totalChars: 0, exitCode: null, signal: null, timedOut: false, aborted: true });
   }
   const isWindows = process.platform === "win32";
-  const [program, programArgs]: [string, string[]] = isWindows
-    ? [process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", command]]
-    : [existsSync("/bin/bash") ? "/bin/bash" : "/bin/sh", ["-c", command]];
+  const system = systemShell();
+  const [program, programArgs]: [string, string[]] = [system.program, system.args(command)];
   const [shell, args] = options.sandbox && !isWindows ? sandboxCommand(program, programArgs, options.cwd, options.sandbox) : [program, programArgs];
 
   return new Promise((resolve, reject) => {
@@ -157,6 +157,7 @@ export function runCommand(command: string, options: RunCommandOptions): Promise
           PYTHONUNBUFFERED: "1",
         },
         stdio: ["ignore", "pipe", "pipe"],
+        ...system.options,
         detached: !isWindows,
         windowsHide: true,
         windowsVerbatimArguments: isWindows,
@@ -228,24 +229,7 @@ export function runCommand(command: string, options: RunCommandOptions): Promise
   });
 }
 
-function killTree(child: ChildProcess, signal: NodeJS.Signals): void {
-  if (child.pid === undefined) return;
-  try {
-    if (process.platform === "win32") {
-      if (child.exitCode !== null) return;
-      spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
-    } else {
-      // Negative pid: the whole process group, so child processes die too.
-      process.kill(-child.pid, signal);
-    }
-  } catch {
-    try {
-      child.kill(signal);
-    } catch {
-      // Already gone.
-    }
-  }
-}
+const killTree = killProcessTree;
 
 function firstLine(command: string): string {
   const line = command.trim().split("\n")[0] ?? "";
