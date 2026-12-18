@@ -23,7 +23,9 @@ export function systemShell(): Shell {
   }
   const bash = findGitBash();
   cached = bash
-    ? { name: "bash", program: bash, args: (c) => ["-c", c], options: { windowsHide: true } }
+    ? // argv0 "bash": Git's bin\bash.exe launcher cuts its own path off the command line at the first space, so a
+      // quoted "C:\Program Files\..." would leave "Files\...\bash.exe" behind as the script to run.
+      { name: "bash", program: bash, args: (c) => ["-c", c], options: { windowsHide: true, argv0: "bash" } }
     : {
         name: "cmd",
         program: process.env.ComSpec || "cmd.exe",

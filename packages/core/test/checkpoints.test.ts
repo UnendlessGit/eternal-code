@@ -100,7 +100,8 @@ describe("checkpoints keep what they didn't make", () => {
     await expect(fs.access(path.join(cwd, "new.txt"))).rejects.toThrow();
   });
 
-  it("restores files with unusual names exactly", async () => {
+  // "*" and a tab can't be in a Windows file name.
+  it.skipIf(process.platform === "win32")("restores files with unusual names exactly", async () => {
     const cwd = await tempDir();
     await fs.writeFile(path.join(cwd, "*"), "star\n");
     await fs.writeFile(path.join(cwd, "keep.txt"), "keep\n");

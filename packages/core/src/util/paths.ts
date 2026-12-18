@@ -36,15 +36,18 @@ export function isInside(root: string, target: string): boolean {
   return !relative.startsWith("..") && !path.isAbsolute(relative);
 }
 
-/** A short path for messages: relative to `cwd` when inside it, otherwise absolute with `~`. */
+/**
+ * A short path for messages: relative to `cwd` when inside it, otherwise absolute with `~`. Always with forward
+ * slashes (Windows takes them too), so the model sees one style and file links in answers stay clickable.
+ */
 export function displayPath(cwd: string, target: string): string {
   if (isInside(cwd, target)) {
     const relative = path.relative(cwd, target);
-    return relative === "" ? "." : relative;
+    return relative === "" ? "." : toPosix(relative);
   }
   const home = os.homedir();
-  if (isInside(home, target)) return "~" + path.sep + path.relative(home, target);
-  return target;
+  if (isInside(home, target)) return "~/" + toPosix(path.relative(home, target));
+  return toPosix(target);
 }
 
 /** Converts a path to forward slashes, for glob matching. */

@@ -153,9 +153,10 @@ describe("skills", () => {
   it("reads Claude Code, Codex and Antigravity skills only when asked", async () => {
     const cwd = await tempDir();
     const home = await tempDir();
-    const saved = { HOME: process.env.HOME, CODEX_HOME: process.env.CODEX_HOME };
+    const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, CODEX_HOME: process.env.CODEX_HOME };
     process.env.ETERNAL_HOME = path.join(home, ".eternal");
     process.env.HOME = home;
+    process.env.USERPROFILE = home; // os.homedir() on Windows
     delete process.env.CODEX_HOME;
     const skill = async (dir: string, name: string) => {
       await fs.mkdir(path.join(dir, name), { recursive: true });
@@ -184,6 +185,8 @@ describe("skills", () => {
     } finally {
       delete process.env.ETERNAL_HOME;
       process.env.HOME = saved.HOME;
+      if (saved.USERPROFILE === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = saved.USERPROFILE;
       if (saved.CODEX_HOME) process.env.CODEX_HOME = saved.CODEX_HOME;
     }
   });

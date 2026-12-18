@@ -8,11 +8,11 @@ It works with Claude, with your ChatGPT plan or an OpenAI key, with OpenRouter, 
 
 ## The desktop app
 
-Eternal Code also comes as a Mac app: sessions per project, the agent's steps as tidy expandable lines, approvals as cards with a diff preview, and a side panel with your changes, terminals, a browser and session details. It's true black with one accent color and dot-matrix type, and the look is yours to change in Settings → Appearance.
+Eternal Code also comes as a desktop app for macOS and Windows: sessions per project, the agent's steps as tidy expandable lines, approvals as cards with a diff preview, and a side panel with your changes, terminals, a browser and session details. It's true black with one accent color and dot-matrix type, and the look is yours to change in Settings → Appearance.
 
 Some of what it does:
 
-- **Sandbox.** Commands run in the macOS sandbox: they can change files only inside the project (not `.git`) and can't reach the internet, so they run without asking. Anything that needs more asks first.
+- **Sandbox** (macOS). Commands run in the macOS sandbox: they can change files only inside the project (not `.git`) and can't reach the internet, so they run without asking. Anything that needs more asks first. Windows has no sandbox yet, so there commands ask first.
 - **Checkpoints.** Every turn snapshots the project first, changes made by commands included. Undo a turn, or rewind to any message: the code, the conversation, or both.
 - **Worktrees.** Start a session in its own git worktree and branch, so several can work side by side; merge it back when it's done.
 - **Git.** Review the changes, comment on lines and send the comments to the agent, write a commit message, commit, push and open a pull request.
@@ -27,14 +27,12 @@ Some of what it does:
 - **Memory.** The agent keeps a few lasting facts about you and each project between sessions; see and edit them in Settings → Memory.
 - **Goals** (`/goal`) the agent keeps working toward, `/init` to write an `AGENTS.md`, `/review` to review the changes, `/export` to save a conversation as Markdown, and search across every session (⌘K).
 
-Build it from this repository:
+Download it from the [latest release](https://github.com/UnendlessGit/eternal-code/releases/latest):
 
-```bash
-npm install
-npm run dist
-```
+- **macOS** (Apple silicon): open `Eternal-Code-…-mac-arm64.dmg` and drag Eternal Code to Applications. The app isn't signed yet, so the first time, right-click it and choose Open.
+- **Windows**: run `Eternal-Code-…-win-x64.exe`. It isn't signed yet, so Windows may say it protected your PC: choose More info, then Run anyway. Commands run in Git Bash when [Git for Windows](https://git-scm.com/download/win) is installed (as in Claude Code), otherwise in cmd.
 
-The app appears in `packages/desktop/release/mac-arm64/Eternal Code.app`. Drag it to Applications. For development, `npm run app` builds and opens it directly.
+Or build it from this repository with `npm install` and `npm run dist`; the installer appears in `packages/desktop/release`. For development, `npm run app` builds and opens it directly.
 
 ## Install the terminal version
 
@@ -185,7 +183,7 @@ packages/
     session/       saving and resuming conversations
     config/        settings files
   cli/    the terminal app, built on the engine
-  desktop/ the Mac app (Electron and React), built on the engine
+  desktop/ the desktop app for macOS and Windows (Electron and React), built on the engine
 ```
 
 Some of what the engine does:
@@ -218,7 +216,7 @@ npm install
 npm run check      # type-check, build and run all tests
 npm run dev        # build and start the CLI
 npm run app        # build and open the desktop app
-npm run dist       # package the desktop app as Eternal Code.app
+npm run dist       # package the desktop app (a DMG on macOS, an installer on Windows)
 ```
 
 The tests include an end-to-end run of the built CLI against a local stand-in for the Anthropic API, so they need no account and cost nothing.

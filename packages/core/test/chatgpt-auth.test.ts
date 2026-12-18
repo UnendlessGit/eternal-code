@@ -84,7 +84,8 @@ describe("Continue with ChatGPT", () => {
     const exchange = auth.calls.find((c) => c.form.grant_type === "authorization_code")!;
     expect(exchange.form).toMatchObject({ client_id: "oaiapp_123", resource: "https://api.openai.com/v1" });
     const stat = await fs.stat(path.join(home, "chatgpt.json"));
-    expect(stat.mode & 0o777).toBe(0o600);
+    // Windows has no Unix permission bits: the file sits in the user's own profile folder instead.
+    if (process.platform !== "win32") expect(stat.mode & 0o777).toBe(0o600);
 
     expect(await chatgptAccessToken(auth.fetcher)).toBe("access-1");
     // Near expiry, it refreshes with the issued client id (never dynamic_agent_client).

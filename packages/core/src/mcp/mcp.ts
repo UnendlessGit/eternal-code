@@ -11,6 +11,7 @@ import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotoc
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -491,7 +492,9 @@ function toToolOutput(result: { content?: unknown[]; isError?: boolean; structur
 
 function explainFailure(error: unknown, config: McpServerConfig): string {
   const text = errorMessage(error);
-  if ((error as { code?: string }).code === "ENOENT" || /spawn \S+ ENOENT/.test(text)) {
+  // On Windows the program is started through cmd (for npx.cmd and the like), so a missing one just closes the connection.
+  const missing = config.command && /Connection closed/.test(text) && !onPath(config.command, config.env?.PATH ?? process.env.PATH);
+  if ((error as { code?: string }).code === "ENOENT" || /spawn \S+ ENOENT/.test(text) || missing) {
     return `Couldn't find the program "${config.command}". Is it installed, and on your PATH?`;
   }
   if (/ECONNREFUSED/.test(text)) return `Nothing is answering at ${config.url}.`;
@@ -507,4 +510,11 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
       (e) => (clearTimeout(timer), reject(e)),
     );
   });
+}
+
+/** Whether a program can be found: a path that exists, or a name in one of PATH's folders (with Windows' extensions). */
+function onPath(command: string, pathVariable: string | undefined): boolean {
+  if (path.isAbsolute(command) || command.includes("/") || command.includes("\\")) return existsSync(command);
+  const extensions = process.platform === "win32" ? ["", ...(process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";")] : [""];
+  return (pathVariable ?? "").split(path.delimiter).some((dir) => dir && extensions.some((ext) => existsSync(path.join(dir, command + ext))));
 }
