@@ -1,13 +1,13 @@
 import { diffDisplay, type Message, type Tool } from "@eternal-code/core";
 import { withoutNotes } from "../shared/timeline";
-import { relative } from "node:path";
+import { isAbsolute, relative } from "node:path";
 import type { ToolDisplay } from "../shared/api";
 import type { TimelineItem } from "../shared/timeline";
 
 /** What a finished step showed when it ran, rebuilt from its input (diffs, task lists, answers). */
 function displayOf(name: string, input: unknown, content: string, cwd: string): ToolDisplay | undefined {
   const i = (input ?? {}) as Record<string, unknown>;
-  const shown = (path: unknown) => (typeof path === "string" ? (path.startsWith("/") ? relative(cwd, path) || path : path) : "file");
+  const shown = (path: unknown) => (typeof path === "string" ? (isAbsolute(path) ? relative(cwd, path) || path : path) : "file");
   try {
     if (name === "edit_file" && typeof i.old_string === "string" && typeof i.new_string === "string") {
       return diffDisplay(shown(i.path), i.old_string, i.new_string) as ToolDisplay;

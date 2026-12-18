@@ -220,10 +220,22 @@ export function runCommand(command: string, options: RunCommandOptions): Promise
       else resolve(result);
     };
 
-    child.on("error", (error) => finish(error));
-    child.on("close", (exitCode, signal) => {
+    const done = (exitCode: number | null, signal: NodeJS.Signals | null) => {
+      if (settled) return;
       spill?.end();
       finish({ output, exitCode, signal, timedOut, aborted, totalChars, ...(spillFile ? { spilled: spillFile } : {}) });
+    };
+    child.on("error", (error) => finish(error));
+    child.on("close", done);
+    // A stopped command whose leftover child still holds the output open (it can outlive taskkill on Windows):
+    // once the shell itself is gone, stop waiting for the output to close.
+    child.on("exit", (exitCode, signal) => {
+      if (!timedOut && !aborted) return;
+      setTimeout(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        done(exitCode, signal);
+      }, 500).unref();
     });
   });
 }

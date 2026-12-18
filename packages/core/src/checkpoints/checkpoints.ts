@@ -63,7 +63,8 @@ export class Checkpoints {
     this.#ready ??= (async () => {
       const home = os.homedir();
       const where = path.resolve(this.cwd);
-      if (where === "/" || where === home || !where.startsWith(path.sep)) {
+      // Not the home folder or a drive's root (/ or C:\), where a snapshot would sweep up everything.
+      if (where === path.parse(where).root || where === home || !path.isAbsolute(where)) {
         this.disabledReason = "Checkpoints are off in your home folder.";
         return false;
       }
