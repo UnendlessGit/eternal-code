@@ -31,7 +31,8 @@ export async function tempDir(): Promise<string> {
 }
 
 afterEach(async () => {
-  for (const dir of tempDirs.splice(0)) await fs.rm(dir, { recursive: true, force: true });
+  // Retries: on Windows a just-stopped process can hold its folder for a moment.
+  for (const dir of tempDirs.splice(0)) await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 export type Step = (request: ModelRequest, emit: (event: ProviderEvent) => void) => ModelResponse | Promise<ModelResponse>;
